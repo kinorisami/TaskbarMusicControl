@@ -19,6 +19,8 @@ internal sealed class TrayIcon : IDisposable
 {
     private const int WmApp = 0x8000;
     private const int WmTrayIcon = WmApp + 1;
+    private const int WmHotKey = 0x0312;
+    private const int LookupHotkeyId = 1;
     private const int WmLButtonUp = 0x0202;
     private const int WmRButtonUp = 0x0205;
     private const int WmContextMenu = 0x007B;
@@ -46,6 +48,9 @@ internal sealed class TrayIcon : IDisposable
     /// back to a widget the user hid by hand.
     /// </summary>
     public event Action? ToggleRequested;
+
+    /// <summary>Raised by the registered lookup hotkey.</summary>
+    public event Action? LookupHotkeyRequested;
 
     /// <summary>The message window; the menu uses it as its owner.</summary>
     public nint Handle { get; }
@@ -76,6 +81,7 @@ internal sealed class TrayIcon : IDisposable
             return;
 
         _disposed = true;
+        UnregisterLookupHotkey();
         RemoveIcon();
         if (_icon != 0)
         {
@@ -108,6 +114,13 @@ internal sealed class TrayIcon : IDisposable
             return 0;
         }
 
+        if (message == WmHotKey && wParam.ToInt32() == LookupHotkeyId)
+        {
+            handled = true;
+            LookupHotkeyRequested?.Invoke();
+            return 0;
+        }
+
         if ((uint)message == _taskbarCreatedMessage)
         {
             // Explorer restarted: the icon went with it.
@@ -116,6 +129,31 @@ internal sealed class TrayIcon : IDisposable
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// Registers the lookup shortcut on the message window. Returns false when
+    /// another app already owns the combination; the menu lets the user pick
+    /// another.
+    /// </summary>
+    public bool RegisterLookupHotkey(uint modifiers, uint key)
+    {
+        UnregisterLookupHotkey();
+        if (modifiers == 0 || key == 0)
+            return true;
+
+        const uint modNoRepeat = 0x4000;
+        var registered = RegisterHotKey(
+            Handle, LookupHotkeyId, modifiers | modNoRepeat, key);
+        TaskbarLayoutDiagnostics.Write(
+            $"lookup hotkey registered={registered}");
+        return registered;
+    }
+
+    public void UnregisterLookupHotkey()
+    {
+        if (Handle != 0)
+            UnregisterHotKey(Handle, LookupHotkeyId);
     }
 
     private bool _added;
@@ -273,6 +311,15 @@ internal sealed class TrayIcon : IDisposable
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterWindowMessage(string message);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterHotKey(
+        nint hwnd, int id, uint modifiers, uint key);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnregisterHotKey(nint hwnd, int id);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

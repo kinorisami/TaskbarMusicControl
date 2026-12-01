@@ -158,6 +158,8 @@
             DragOver="OnStashDragOver"
             DragLeave="OnStashDragLeave"
             Drop="OnStashDrop"
+            MouseEnter="OnRootMouseEnter"
+            MouseLeave="OnRootMouseLeave"
             MouseRightButtonUp="OnRootRightButtonUp"
             MouseWheel="OnRootMouseWheel">
 
@@ -276,6 +278,25 @@
                         </Canvas>
                     </StackPanel>
 
+                    <!-- A lookup replaces the song text for a few seconds. -->
+                    <Grid x:Name="LookupPanel"
+                          Height="38"
+                          VerticalAlignment="Center"
+                          ClipToBounds="True"
+                          Visibility="Collapsed">
+                        <TextBlock x:Name="LookupOriginalText"
+                                   Foreground="{DynamicResource TextPrimary}"
+                                   FontWeight="SemiBold"
+                                   FontSize="13"
+                                   TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Top"/>
+                        <TextBlock x:Name="LookupResultText"
+                                   Foreground="{DynamicResource TextSecondary}"
+                                   FontSize="11"
+                                   TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Bottom"/>
+                    </Grid>
+
                     <Grid x:Name="LyricsPanel"
                           Height="38"
                           VerticalAlignment="Center"
@@ -303,6 +324,7 @@
                         ClipToBounds="True"
                         MouseEnter="OnContentMouseEnter"
                         MouseLeave="OnContentMouseLeave">
+                    <Grid>
                     <Grid x:Name="DrawerLayout" VerticalAlignment="Center">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
@@ -344,6 +366,16 @@
                                         Grid.Column="1"
                                         Orientation="Horizontal"
                                         VerticalAlignment="Center">
+
+                            <Button x:Name="LookupButton"
+                                    Style="{StaticResource TransportButton}"
+                                    Width="24"
+                                    Content="A"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Visibility="Collapsed"
+                                    AutomationProperties.Name="Toggle lookup mode"
+                                    Click="OnLookupClick"/>
 
                             <Button x:Name="StashButton"
                                     Style="{StaticResource TransportButton}"
@@ -465,6 +497,49 @@
                                        VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis"/>
                         </Grid>
+                    </Grid>
+
+                    <!-- While a lookup is on screen, hovering opens the
+                         drawer with the full entry instead of the controls.
+                         The text scrolls; the copy button copies it. -->
+                    <Border x:Name="LookupDetailPanel"
+                            Margin="10,4,10,4"
+                            Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ScrollViewer Grid.Column="0"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          Background="#01FFFFFF">
+                                <StackPanel>
+                                    <TextBlock x:Name="LookupDetailQuery"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimary}"
+                                               TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="LookupDetailBody"
+                                               FontSize="10"
+                                               Foreground="{DynamicResource TextSecondary}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                            <Button x:Name="LookupDetailCopyButton"
+                                    Grid.Column="1"
+                                    Style="{StaticResource TransportButton}"
+                                    Width="24"
+                                    Height="32"
+                                    Content="&#xE8C8;"
+                                    FontFamily="Segoe Fluent Icons"
+                                    FontSize="12"
+                                    VerticalAlignment="Top"
+                                    AutomationProperties.Name="Copy the lookup result"
+                                    Click="OnCopyClick"/>
+                        </Grid>
+                    </Border>
                     </Grid>
                 </Border>
             </Grid>
