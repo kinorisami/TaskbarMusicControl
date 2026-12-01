@@ -19,14 +19,15 @@ internal sealed record WidgetSettings(
     string PlayerId,
     WidgetBlock Block,
     WidgetAlignment Alignment,
-    bool TaskbarCentered)
+    bool TaskbarCentered,
+    bool StashMode)
 {
     public static WidgetSettings Default { get; } = new(
         WidgetDisplayMode.Full, "", LyricsSourceSettings.Default,
         LyricsMode: false, ShowTranslation: true, StartWithWindows: false,
         HideWhenIdle: false, ManualHidden: false, PauseHideSeconds: 0,
         PlayerId: "", Block: WidgetBlock.Right, Alignment: WidgetAlignment.Right,
-        TaskbarCentered: false);
+        TaskbarCentered: false, StashMode: false);
 }
 
 /// <summary>
@@ -86,7 +87,8 @@ internal static class WidgetSettingsStore
                 entry.PlayerId is null ||
                 entry.Block is null ||
                 entry.Alignment is null ||
-                entry.TaskbarCentered is null;
+                entry.TaskbarCentered is null ||
+                entry.StashMode is null;
 
             return new WidgetSettings(
                 displayMode,
@@ -107,7 +109,8 @@ internal static class WidgetSettingsStore
                 entry.Alignment is { } alignment && Enum.IsDefined(alignment)
                     ? alignment
                     : WidgetAlignment.Right,
-                entry.TaskbarCentered ?? false);
+                entry.TaskbarCentered ?? false,
+                entry.StashMode ?? false);
         }
         catch (Exception)
         {
@@ -151,7 +154,8 @@ internal static class WidgetSettingsStore
                         PlayerId = settings.PlayerId,
                         Block = settings.Block,
                         Alignment = settings.Alignment,
-                        TaskbarCentered = settings.TaskbarCentered
+                        TaskbarCentered = settings.TaskbarCentered,
+                        StashMode = settings.StashMode
                     }, Options);
                 }
 
@@ -190,5 +194,6 @@ internal static class WidgetSettingsStore
         public WidgetBlock? Block { get; set; }
         public WidgetAlignment? Alignment { get; set; }
         public bool? TaskbarCentered { get; set; }
+        public bool? StashMode { get; set; }
     }
 }

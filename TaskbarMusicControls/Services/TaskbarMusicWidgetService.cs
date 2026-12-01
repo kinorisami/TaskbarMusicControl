@@ -92,6 +92,7 @@ internal sealed class TaskbarMusicWidgetService
     private WidgetBlock _block = WidgetBlock.Right;
     private WidgetAlignment _alignment = WidgetAlignment.Right;
     private bool _taskbarCentered;
+    private bool _stashMode;
     private WidgetDisplayMode _displayMode = WidgetDisplayMode.Full;
     private LyricsSourceSettings _lyricsSourceSettings = LyricsSourceSettings.Default;
     private TimeSpan _lyricsOffset;
@@ -144,6 +145,7 @@ internal sealed class TaskbarMusicWidgetService
         _block = settings.Block;
         _alignment = settings.Alignment;
         _taskbarCentered = settings.TaskbarCentered;
+        _stashMode = settings.StashMode;
 
         // Only when the file was missing or a key was absent: the defaults of the
         // new keys are written once, not on every start.
@@ -229,6 +231,7 @@ internal sealed class TaskbarMusicWidgetService
         overlay.StartupChanged += OnStartupChanged;
         overlay.HideWhenIdleChanged += OnHideWhenIdleChanged;
         overlay.ManualHiddenChanged += OnManualHiddenChanged;
+        overlay.StashModeChanged += OnStashModeChanged;
         overlay.PauseHideChanged += OnPauseHideChanged;
         overlay.PlayerSelectedChanged += OnPlayerSelectedChanged;
         overlay.DisplayModeChanged += OnDisplayModeChanged;
@@ -243,6 +246,7 @@ internal sealed class TaskbarMusicWidgetService
         overlay.SetStartWithWindows(_startWithWindows);
         overlay.SetHideWhenIdle(_hideWhenIdle);
         overlay.SetManualHidden(_manualHidden);
+        overlay.SetStashMode(_stashMode);
         overlay.SetPauseHideSeconds(_pauseHideSeconds);
         overlay.SetPlayerOptions(
             _mediaSessionService.Players, _mediaSessionService.ActivePlayerId, _playerId);
@@ -282,7 +286,7 @@ internal sealed class TaskbarMusicWidgetService
         _lyricsMode, _showTranslation, _startWithWindows, _hideWhenIdle,
         _manualHidden, _pauseHideSeconds, _playerId,
         _block, _alignment,
-        _taskbarCentered));
+        _taskbarCentered, _stashMode));
 
     private void OnDisplayModeChanged(object? sender, WidgetDisplayMode mode)
     {
@@ -750,6 +754,12 @@ internal sealed class TaskbarMusicWidgetService
     private void OnTranslationChanged(object? sender, bool enabled)
     {
         _showTranslation = enabled;
+        SaveSettings();
+    }
+
+    private void OnStashModeChanged(object? sender, bool enabled)
+    {
+        _stashMode = enabled;
         SaveSettings();
     }
 

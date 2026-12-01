@@ -187,6 +187,7 @@ public partial class MusicOverlayWindow : Window
     internal event EventHandler? LyricsRefetchRequested;
     internal event Action<object?, bool>? LyricsLockChanged;
     internal event Action<object?, bool>? TranslationChanged;
+    internal event Action<object?, bool>? StashModeChanged;
     internal event Action<object?, bool>? StartupChanged;
     internal event Action<object?, bool>? HideWhenIdleChanged;
     internal event Action<object?, bool>? ManualHiddenChanged;
@@ -1047,9 +1048,20 @@ public partial class MusicOverlayWindow : Window
     // ---- Stash -------------------------------------------------------------
 
     private void OnStashClick(object sender, RoutedEventArgs e) =>
-        SetStashMode(!_stashMode);
+        ToggleStashMode();
 
-    private void SetStashMode(bool enabled)
+    private void ToggleStashMode()
+    {
+        SetStashMode(!_stashMode);
+        StashModeChanged?.Invoke(this, _stashMode);
+    }
+
+    /// <summary>
+    /// Applies the mode without notifying: the service calls this once at
+    /// startup with the saved value. The click and the menu go through
+    /// ToggleStashMode so the change is written back to settings.json.
+    /// </summary>
+    internal void SetStashMode(bool enabled)
     {
         _stashMode = enabled;
         StashDropSurface.Visibility = enabled
@@ -2067,7 +2079,7 @@ public partial class MusicOverlayWindow : Window
                     PlayerSelectedChanged?.Invoke(this, _players[index].Id);
                 break;
             case CmdStashMode:
-                SetStashMode(!_stashMode);
+                ToggleStashMode();
                 break;
             case CmdStashClear:
                 _stash.Clear();
