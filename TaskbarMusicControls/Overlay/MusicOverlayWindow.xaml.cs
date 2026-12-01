@@ -1110,6 +1110,7 @@ public partial class MusicOverlayWindow : Window
 
     private void RebuildShelfRail()
     {
+        ClearShelfHover();
         ShelfRail.Children.Clear();
         foreach (var item in _stash.Items)
             ShelfRail.Children.Add(CreateStashChip(item));
@@ -1204,14 +1205,21 @@ public partial class MusicOverlayWindow : Window
             Height = 30,
             Margin = new Thickness(0, 0, 5, 0),
             CornerRadius = new CornerRadius(6),
-            Cursor = System.Windows.Input.Cursors.Hand,
+            Cursor = item.IsPending
+                ? System.Windows.Input.Cursors.Arrow
+                : System.Windows.Input.Cursors.Hand,
             Tag = item,
-            SnapsToDevicePixels = true
+            SnapsToDevicePixels = true,
+            Opacity = item.IsPending ? 0.65 : 1
         };
         chip.SetResourceReference(Border.BackgroundProperty, "HoverOverlay");
 
         UIElement content;
-        if (item.Kind == StashItemKind.Image)
+        if (item.IsPending)
+        {
+            content = CreateChipText("···", 11);
+        }
+        else if (item.Kind == StashItemKind.Image)
         {
             var thumbnail = _stash.LoadThumbnail(item, 60);
             content = thumbnail is null
@@ -1236,49 +1244,53 @@ public partial class MusicOverlayWindow : Window
                 ExtensionLabel(item.Name), 9, bold: true);
         }
 
-        // A delete button per chip, bound to this item. It is revealed after a
-        // short hover so a quick grab for a drag never lands on it. The rest of
-        // the chip stays the drag/click surface.
-        var delete = new Button
-        {
-            Style = (Style)Resources["StashChipDeleteButton"],
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 1, 1, 0),
-            Visibility = Visibility.Collapsed
-        };
-        AutomationProperties.SetName(delete, $"Delete {item.Name}");
-        delete.Click += (_, _) =>
-        {
-            ClearShelfHover();
-            _stash.Remove(item);
-            StashDiagnostics.Write($"deleted '{item.Name}'");
-        };
-
         var layout = new Grid();
         layout.Children.Add(content);
-        layout.Children.Add(delete);
-        chip.Child = layout;
 
-        chip.MouseLeftButtonDown += OnStashChipMouseDown;
-        chip.MouseMove += OnStashChipMouseMove;
-        chip.MouseLeftButtonUp += OnStashChipMouseUp;
-        chip.MouseRightButtonUp += OnStashChipRightButtonUp;
+        if (!item.IsPending)
+        {
+            // A delete button per chip, bound to this item. It is revealed
+            // after a short hover so a quick grab for a drag never lands on
+            // it. The rest of the chip stays the drag/click surface.
+            var delete = new Button
+            {
+                Style = (Style)Resources["StashChipDeleteButton"],
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 1, 1, 0),
+                Visibility = Visibility.Collapsed
+            };
+            AutomationProperties.SetName(delete, $"Delete {item.Name}");
+            delete.Click += (_, _) =>
+            {
+                ClearShelfHover();
+                _stash.Remove(item);
+                StashDiagnostics.Write($"deleted '{item.Name}'");
+            };
+            layout.Children.Add(delete);
+
+            chip.MouseLeftButtonDown += OnStashChipMouseDown;
+            chip.MouseMove += OnStashChipMouseMove;
+            chip.MouseLeftButtonUp += OnStashChipMouseUp;
+            chip.MouseRightButtonUp += OnStashChipRightButtonUp;
+            chip.MouseEnter += (_, _) =>
+            {
+                _stashDeleteRevealTimer.Stop();
+                _stashPendingDeleteButton = delete;
+                _stashDeleteRevealTimer.Start();
+            };
+            chip.MouseLeave += (_, _) =>
+            {
+                _stashDeleteRevealTimer.Stop();
+                if (ReferenceEquals(_stashPendingDeleteButton, delete))
+                    _stashPendingDeleteButton = null;
+                delete.Visibility = Visibility.Collapsed;
+            };
+        }
+
+        chip.Child = layout;
         chip.MouseEnter += OnStashChipMouseEnter;
         chip.MouseLeave += OnStashChipMouseLeave;
-        chip.MouseEnter += (_, _) =>
-        {
-            _stashDeleteRevealTimer.Stop();
-            _stashPendingDeleteButton = delete;
-            _stashDeleteRevealTimer.Start();
-        };
-        chip.MouseLeave += (_, _) =>
-        {
-            _stashDeleteRevealTimer.Stop();
-            if (ReferenceEquals(_stashPendingDeleteButton, delete))
-                _stashPendingDeleteButton = null;
-            delete.Visibility = Visibility.Collapsed;
-        };
         return chip;
     }
 
@@ -1656,7 +1668,7 @@ public partial class MusicOverlayWindow : Window
                 files.Length > 0)
             {
                 StashDiagnostics.Write($"drop files count={files.Length}");
-                _stash.AddFiles(files);
+                _stash.QueueFiles(files);
             }
             else if (HasText(e.Data))
             {
