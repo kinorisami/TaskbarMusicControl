@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -109,6 +110,19 @@ public partial class MusicOverlayWindow : Window
     private bool _hoverPlaybackOnlyMode;
     private bool _hoverControlsMode;
     private bool _drawerOpen;
+    private bool _stashMode;
+    private bool _stashDragActive;
+    private bool _stashDragOut;
+    private readonly StashService _stash = new();
+    private StashItem? _stashPressItem;
+    private Border? _stashPressChip;
+    private Point _stashPressPoint;
+    private bool _stashPressed;
+    private readonly DispatcherTimer _stashDeleteRevealTimer = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(250)
+    };
+    private Button? _stashPendingDeleteButton;
     private readonly DispatcherTimer _drawerHideTimer = new()
     {
         Interval = TimeSpan.FromMilliseconds(150)
@@ -216,18 +230,24 @@ public partial class MusicOverlayWindow : Window
         IsVisibleChanged += OnIsVisibleChanged;
         Closed += OnWindowClosed;
         _drawerHideTimer.Tick += OnDrawerHideTimerTick;
+        _stashDeleteRevealTimer.Tick += OnStashDeleteRevealTick;
         _progressTimer.Tick += (_, _) => RenderProgress();
         _copyFeedbackTimer.Tick += (_, _) =>
         {
             _copyFeedbackTimer.Stop();
             CopyButton.Content = CopyGlyph;
         };
+        _stash.ItemsChanged += OnStashItemsChanged;
         ApplyTaskbarTheme();
+        RefreshStashUi();
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
     }
 
-    private void OnWindowClosed(object? sender, EventArgs e) =>
+    private void OnWindowClosed(object? sender, EventArgs e)
+    {
+        _stash.ItemsChanged -= OnStashItemsChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+    }
 
     private void OnUserPreferenceChanged(
         object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
@@ -276,7 +296,9 @@ public partial class MusicOverlayWindow : Window
         SetThemeBrush("PlayOverlay", light ? 0x22000000u : 0x33FFFFFFu);
         SetThemeBrush("PlayOverlayHover", light ? 0x44000000u : 0x4DFFFFFFu);
         SetThemeBrush("PlayOverlayPressed", light ? 0x66000000u : 0x66FFFFFFu);
+        SetThemeBrush("StashDropBackground", light ? 0x33167C69u : 0x334CC2A8u);
         SetLyricsMode(_lyricsMode);
+        UpdateStashButtonVisuals();
     }
 
     private void SetThemeBrush(string key, uint argb)
@@ -656,6 +678,9 @@ public partial class MusicOverlayWindow : Window
         PlaybackControls.Margin = new Thickness(0);
         ProgressText.Visibility = Visibility.Collapsed;
         ProgressHit.Visibility = Visibility.Collapsed;
+        ShelfScroll.Visibility = Visibility.Collapsed;
+        ShelfHoverText.Visibility = Visibility.Collapsed;
+        StashButton.Visibility = Visibility.Collapsed;
         CopyButton.Visibility = Visibility.Collapsed;
         TranslationButton.Visibility = Visibility.Collapsed;
         MetadataPanel.BeginAnimation(UIElement.OpacityProperty, null);
@@ -684,11 +709,13 @@ public partial class MusicOverlayWindow : Window
         PlaybackControls.Margin = new Thickness(0);
         ProgressText.Visibility = Visibility.Visible;
         ProgressHit.Visibility = Visibility.Visible;
+        StashButton.Visibility = Visibility.Visible;
         CopyButton.Visibility = Visibility.Visible;
         TranslationButton.Visibility = Visibility.Visible;
         UpdateTranslationButton();
         UpdateProgressCursor();
         RenderProgress();
+        UpdateDrawerContent();
         ApplyDrawerRestState();
     }
 
@@ -916,9 +943,20 @@ public partial class MusicOverlayWindow : Window
             return;
 
         _hidden = hidden;
-        Opacity = hidden ? 0 : 1;
-        IsHitTestVisible = !hidden;
-        if (hidden)
+        ApplyHiddenState();
+    }
+
+    /// <summary>
+    /// The service hides the widget when nothing is playing, but a stash that is
+    /// armed has to stay usable without media: the mode keeps the window
+    /// visible. Turning the mode off re-applies the service's last request.
+    /// </summary>
+    private void ApplyHiddenState()
+    {
+        var visible = !_hidden || _stashMode;
+        Opacity = visible ? 1 : 0;
+        IsHitTestVisible = visible;
+        if (!visible)
             SetDrawerOpen(false);
     }
 
@@ -942,6 +980,7 @@ public partial class MusicOverlayWindow : Window
         else
         {
             _progressTimer.Stop();
+            ClearShelfHover();
         }
 
         var easing = new CubicEase
@@ -986,7 +1025,7 @@ public partial class MusicOverlayWindow : Window
 
     private void OnContentMouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
     {
-        if (IsContextMenuOpen)
+        if (IsContextMenuOpen || _stashDragActive)
             return;
 
         // The text area and the drawer are siblings, so moving onto the open
@@ -999,9 +1038,684 @@ public partial class MusicOverlayWindow : Window
     private void OnDrawerHideTimerTick(object? sender, EventArgs e)
     {
         _drawerHideTimer.Stop();
-        if (ContentArea.IsMouseOver || ControlsReveal.IsMouseOver || IsContextMenuOpen)
+        if (_stashDragActive || ContentArea.IsMouseOver ||
+            ControlsReveal.IsMouseOver || IsContextMenuOpen)
             return;
         SetDrawerOpen(false);
+    }
+
+    // ---- Stash -------------------------------------------------------------
+
+    private void OnStashClick(object sender, RoutedEventArgs e) =>
+        SetStashMode(!_stashMode);
+
+    private void SetStashMode(bool enabled)
+    {
+        _stashMode = enabled;
+        StashDropSurface.Visibility = enabled
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (!enabled)
+        {
+            _stashDragActive = false;
+            StashDropOverlay.Visibility = Visibility.Collapsed;
+            ClearShelfHover();
+        }
+
+        UpdateStashButtonVisuals();
+        UpdateDrawerContent();
+        ApplyHiddenState();
+        StashDiagnostics.Write(
+            $"stash mode {(enabled ? "on" : "off")} items={_stash.Count} " +
+            $"full={_hoverControlsMode} drawer={_drawerOpen}");
+    }
+
+    private void UpdateStashButtonVisuals() =>
+        StashButton.Foreground = (Brush)Resources[
+            _stashMode ? "Accent" : "IconForeground"];
+
+    private void OnStashItemsChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.CheckAccess())
+            RefreshStashUi();
+        else
+            Dispatcher.BeginInvoke(new Action(RefreshStashUi));
+    }
+
+    private void RefreshStashUi()
+    {
+        var count = _stash.Count;
+        StashCountText.Text = count.ToString(CultureInfo.InvariantCulture);
+        StashCountBadge.Visibility = count > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        RebuildShelfRail();
+        UpdateDrawerContent();
+        if (count == 0)
+            ClearShelfHover();
+    }
+
+    private void RebuildShelfRail()
+    {
+        ShelfRail.Children.Clear();
+        foreach (var item in _stash.Items)
+            ShelfRail.Children.Add(CreateStashChip(item));
+
+        if (ShelfScroll.Visibility == Visibility.Visible)
+            ShelfScroll.ScrollToHorizontalOffset(0);
+    }
+
+    /// <summary>
+    /// The drawer shows the controls unless the stash mode is on and there is
+    /// something to show; then the shelf replaces the progress text and the
+    /// lyric-only buttons, while previous/play/next stay within reach.
+    /// </summary>
+    private void UpdateDrawerContent()
+    {
+        var shelf = _hoverControlsMode && _stashMode && _stash.Count > 0;
+        ShelfScroll.Visibility = shelf
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (shelf)
+        {
+            ProgressText.Visibility = Visibility.Collapsed;
+            CopyButton.Visibility = Visibility.Collapsed;
+            TranslationButton.Visibility = Visibility.Collapsed;
+            LyricsButton.Visibility = Visibility.Collapsed;
+            PreviousButton.Visibility = Visibility.Visible;
+            ToggleButton.Visibility = Visibility.Visible;
+            NextButton.Visibility = Visibility.Visible;
+            StashButton.Visibility = Visibility.Visible;
+            return;
+        }
+
+        if (!_hoverControlsMode)
+            return;
+
+        ProgressText.Visibility = Visibility.Visible;
+        CopyButton.Visibility = Visibility.Visible;
+        TranslationButton.Visibility = Visibility.Visible;
+        LyricsButton.Visibility = Visibility.Visible;
+        PreviousButton.Visibility = Visibility.Visible;
+        ToggleButton.Visibility = Visibility.Visible;
+        NextButton.Visibility = Visibility.Visible;
+        StashButton.Visibility = Visibility.Visible;
+        ClearShelfHover();
+    }
+
+    /// <summary>
+    /// The shelf has no room for a tooltip window, and a WPF Popup would pay
+    /// its first-open cost at exactly the wrong moment. The chip's name takes
+    /// the progress bar's line instead; the bar comes back on leave.
+    /// </summary>
+    private void ClearShelfHover()
+    {
+        _stashDeleteRevealTimer.Stop();
+        if (_stashPendingDeleteButton is { } button)
+        {
+            button.Visibility = Visibility.Collapsed;
+            _stashPendingDeleteButton = null;
+        }
+
+        ShelfHoverText.Visibility = Visibility.Collapsed;
+        if (_hoverControlsMode)
+            ProgressHit.Visibility = Visibility.Visible;
+    }
+
+    private void OnStashDeleteRevealTick(object? sender, EventArgs e)
+    {
+        _stashDeleteRevealTimer.Stop();
+        if (_stashPendingDeleteButton is { } button)
+            button.Visibility = Visibility.Visible;
+    }
+
+    private void ShowShelfHover(StashItem item)
+    {
+        ShelfHoverText.Text = item.HoverText;
+        ShelfHoverText.Visibility = Visibility.Visible;
+        ProgressHit.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowShelfMessage(string message)
+    {
+        ShelfHoverText.Text = message;
+        ShelfHoverText.Visibility = Visibility.Visible;
+        ProgressHit.Visibility = Visibility.Collapsed;
+    }
+
+    private Border CreateStashChip(StashItem item)
+    {
+        var chip = new Border
+        {
+            Width = 30,
+            Height = 30,
+            Margin = new Thickness(0, 0, 5, 0),
+            CornerRadius = new CornerRadius(6),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Tag = item,
+            SnapsToDevicePixels = true
+        };
+        chip.SetResourceReference(Border.BackgroundProperty, "HoverOverlay");
+
+        UIElement content;
+        if (item.Kind == StashItemKind.Image)
+        {
+            var thumbnail = _stash.LoadThumbnail(item, 60);
+            content = thumbnail is null
+                ? CreateChipText("IMG", 8)
+                : new System.Windows.Shapes.Rectangle
+                {
+                    RadiusX = 5,
+                    RadiusY = 5,
+                    Fill = new ImageBrush(thumbnail)
+                    {
+                        Stretch = Stretch.UniformToFill
+                    }
+                };
+        }
+        else if (item.Kind == StashItemKind.Text)
+        {
+            content = CreateChipText("Aa", 11, bold: true);
+        }
+        else
+        {
+            content = CreateChipText(
+                ExtensionLabel(item.Name), 9, bold: true);
+        }
+
+        // A delete button per chip, bound to this item. It is revealed after a
+        // short hover so a quick grab for a drag never lands on it. The rest of
+        // the chip stays the drag/click surface.
+        var delete = new Button
+        {
+            Style = (Style)Resources["StashChipDeleteButton"],
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 1, 1, 0),
+            Visibility = Visibility.Collapsed
+        };
+        AutomationProperties.SetName(delete, $"Delete {item.Name}");
+        delete.Click += (_, _) =>
+        {
+            ClearShelfHover();
+            _stash.Remove(item);
+            StashDiagnostics.Write($"deleted '{item.Name}'");
+        };
+
+        var layout = new Grid();
+        layout.Children.Add(content);
+        layout.Children.Add(delete);
+        chip.Child = layout;
+
+        chip.MouseLeftButtonDown += OnStashChipMouseDown;
+        chip.MouseMove += OnStashChipMouseMove;
+        chip.MouseLeftButtonUp += OnStashChipMouseUp;
+        chip.MouseRightButtonUp += OnStashChipRightButtonUp;
+        chip.MouseEnter += OnStashChipMouseEnter;
+        chip.MouseLeave += OnStashChipMouseLeave;
+        chip.MouseEnter += (_, _) =>
+        {
+            _stashDeleteRevealTimer.Stop();
+            _stashPendingDeleteButton = delete;
+            _stashDeleteRevealTimer.Start();
+        };
+        chip.MouseLeave += (_, _) =>
+        {
+            _stashDeleteRevealTimer.Stop();
+            if (ReferenceEquals(_stashPendingDeleteButton, delete))
+                _stashPendingDeleteButton = null;
+            delete.Visibility = Visibility.Collapsed;
+        };
+        return chip;
+    }
+
+    private TextBlock CreateChipText(
+        string text, double fontSize, bool bold = false)
+    {
+        var block = new TextBlock
+        {
+            Text = text,
+            FontSize = fontSize,
+            FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
+        };
+        block.SetResourceReference(
+            TextBlock.ForegroundProperty, "IconForeground");
+        return block;
+    }
+
+    private static string ExtensionLabel(string name)
+    {
+        var extension = Path.GetExtension(name).TrimStart('.');
+        if (extension.Length == 0)
+            return "▤";
+        var label = extension.Length > 3 ? extension[..3] : extension;
+        return label.ToUpperInvariant();
+    }
+
+    private void OnStashChipMouseDown(
+        object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != System.Windows.Input.MouseButton.Left ||
+            sender is not Border { Tag: StashItem item } chip)
+            return;
+
+        _stashPressed = true;
+        _stashPressItem = item;
+        _stashPressChip = chip;
+        _stashPressPoint = e.GetPosition(this);
+        chip.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void OnStashChipMouseMove(
+        object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_stashPressed || _stashPressItem is null ||
+            _stashPressChip is null)
+            return;
+
+        if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed)
+        {
+            ResetStashPress();
+            return;
+        }
+
+        var position = e.GetPosition(this);
+        if (Math.Abs(position.X - _stashPressPoint.X) <
+                SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(position.Y - _stashPressPoint.Y) <
+                SystemParameters.MinimumVerticalDragDistance)
+            return;
+
+        var item = _stashPressItem;
+        var chip = _stashPressChip;
+        ResetStashPress();
+        StartStashDrag(item, chip);
+        e.Handled = true;
+    }
+
+    private void OnStashChipMouseUp(
+        object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != System.Windows.Input.MouseButton.Left ||
+            !_stashPressed || _stashPressItem is null)
+            return;
+
+        var item = _stashPressItem;
+        ResetStashPress();
+        CopyStashItemToClipboard(item);
+        e.Handled = true;
+    }
+
+    private void ResetStashPress()
+    {
+        _stashPressed = false;
+        _stashPressItem = null;
+        _stashPressChip?.ReleaseMouseCapture();
+        _stashPressChip = null;
+    }
+
+    private void StartStashDrag(StashItem item, UIElement source)
+    {
+        var data = CreateStashDataObject(item);
+        if (data is null)
+            return;
+
+        _stashDragActive = true;
+        _stashDragOut = true;
+        try
+        {
+            StashDiagnostics.Write($"drag-out '{item.Name}' ({item.Kind})");
+            var result = DragDrop.DoDragDrop(
+                source, data, DragDropEffects.Copy);
+            StashDiagnostics.Write($"drag-out end result={result}");
+        }
+        catch (Exception ex)
+        {
+            StashDiagnostics.WriteError(
+                $"drag-out failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            _stashDragOut = false;
+            _stashDragActive = false;
+        }
+    }
+
+    private DataObject? CreateStashDataObject(StashItem item)
+    {
+        if (item.Kind == StashItemKind.Text)
+            return new DataObject(DataFormats.UnicodeText, item.Text ?? "");
+
+        var path = _stash.GetAbsolutePath(item);
+        if (path is null || !File.Exists(path))
+        {
+            StashDiagnostics.WriteError(
+                $"missing stash file for '{item.Name}'");
+            return null;
+        }
+
+        return new DataObject(DataFormats.FileDrop, new[] { path });
+    }
+
+    private void CopyStashItemToClipboard(StashItem item)
+    {
+        try
+        {
+            switch (item.Kind)
+            {
+                case StashItemKind.Text:
+                    Clipboard.SetText(item.Text ?? "");
+                    break;
+                case StashItemKind.Image:
+                    var image = _stash.LoadImage(item);
+                    if (image is not null)
+                        Clipboard.SetImage(image);
+                    break;
+                default:
+                    var path = _stash.GetAbsolutePath(item);
+                    if (path is not null && File.Exists(path))
+                    {
+                        Clipboard.SetFileDropList(
+                            new StringCollection { path });
+                    }
+                    break;
+            }
+
+            ShowShelfMessage("Copied to clipboard");
+            StashDiagnostics.Write($"copied '{item.Name}' to clipboard");
+        }
+        catch (Exception ex)
+        {
+            StashDiagnostics.WriteError(
+                $"clipboard failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private void OnStashChipMouseEnter(
+        object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (sender is Border { Tag: StashItem item })
+            ShowShelfHover(item);
+    }
+
+    private void OnStashChipMouseLeave(
+        object sender, System.Windows.Input.MouseEventArgs e) =>
+        ClearShelfHover();
+
+    private void OnStashChipRightButtonUp(
+        object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (sender is not Border { Tag: StashItem item })
+            return;
+
+        e.Handled = true;
+        var position = PointToScreen(e.GetPosition(this));
+        const int copy = 900;
+        const int reveal = 901;
+        const int delete = 902;
+
+        using var menu = new NativeMenu();
+        menu.AddItem("Copy to clipboard", copy);
+        if (item.Kind != StashItemKind.Text)
+            menu.AddItem("Show in Explorer", reveal);
+        menu.AddSeparator();
+        menu.AddItem("Delete", delete);
+
+        var owner = _menuOwner != 0
+            ? _menuOwner
+            : _nativeHandle != 0 ? _nativeHandle : _taskbarHandle;
+        _menuOpen = true;
+        int command;
+        try
+        {
+            command = NativeMenu.Show(
+                menu.Handle, owner, (int)position.X, (int)position.Y);
+        }
+        finally
+        {
+            _menuOpen = false;
+            if (!ContentArea.IsMouseOver && !ControlsReveal.IsMouseOver)
+                SetDrawerOpen(false);
+        }
+
+        switch (command)
+        {
+            case copy:
+                CopyStashItemToClipboard(item);
+                break;
+            case reveal:
+                RevealStashItem(item);
+                break;
+            case delete:
+                _stash.Remove(item);
+                break;
+        }
+    }
+
+    private void RevealStashItem(StashItem item)
+    {
+        var path = _stash.GetAbsolutePath(item);
+        if (path is null || !File.Exists(path))
+            return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe")
+            {
+                Arguments = $"/select,\"{path}\"",
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            StashDiagnostics.WriteError(
+                $"reveal failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private void OnShelfMouseWheel(
+        object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (ShelfScroll.Visibility != Visibility.Visible)
+            return;
+
+        e.Handled = true;
+        ShelfScroll.ScrollToHorizontalOffset(
+            ShelfScroll.HorizontalOffset - e.Delta);
+    }
+
+    private void OnStashDragEnter(object sender, DragEventArgs e)
+    {
+        if (!_stashMode)
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        if (_stashDragOut)
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        if (_stashDragActive)
+        {
+            UpdateStashDropEffect(e);
+            return;
+        }
+
+        StashDiagnostics.Write(
+            $"dragenter formats=[{FormatDragFormats(e.Data)}] " +
+            $"fileDrop={HasFileDrop(e.Data)} text={HasText(e.Data)} " +
+            $"bitmap={HasBitmap(e.Data)} virtual={HasVirtualFiles(e.Data)}");
+
+        _stashDragActive = true;
+        _drawerHideTimer.Stop();
+        if (_hoverControlsMode)
+        {
+            SetDrawerOpen(true);
+            ShelfScroll.Visibility = Visibility.Collapsed;
+            ProgressText.Visibility = Visibility.Collapsed;
+            ClearShelfHover();
+        }
+
+        StashDropOverlay.Visibility = Visibility.Visible;
+        UpdateStashDropEffect(e);
+    }
+
+    private void OnStashDragOver(object sender, DragEventArgs e)
+    {
+        if (!_stashMode)
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        if (_stashDragOut)
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        UpdateStashDropEffect(e);
+    }
+
+    /// <summary>
+    /// The OLE target is the window, but WPF raises DragLeave/DragEnter again
+    /// whenever the hit element changes inside it. Only a leave that crosses
+    /// the window edge really ends the drop.
+    /// </summary>
+    private void OnStashDragLeave(object sender, DragEventArgs e)
+    {
+        if (_stashDragOut || !_stashDragActive)
+            return;
+
+        var position = e.GetPosition(this);
+        if (position.X >= -2 && position.Y >= -2 &&
+            position.X <= ActualWidth + 2 &&
+            position.Y <= ActualHeight + 2)
+            return;
+
+        EndStashDrag();
+        if (!ContentArea.IsMouseOver && !ControlsReveal.IsMouseOver &&
+            !IsContextMenuOpen)
+            _drawerHideTimer.Start();
+    }
+
+    private void OnStashDrop(object sender, DragEventArgs e)
+    {
+        if (!_stashMode)
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        if (_stashDragOut)
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        UpdateStashDropEffect(e);
+        var accepted = e.Effects != DragDropEffects.None;
+        EndStashDrag();
+        if (!accepted)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        StashDiagnostics.Write($"drop formats=[{FormatDragFormats(e.Data)}]");
+        try
+        {
+            if (HasFileDrop(e.Data) &&
+                e.Data.GetData(DataFormats.FileDrop) is string[] files &&
+                files.Length > 0)
+            {
+                StashDiagnostics.Write($"drop files count={files.Length}");
+                _stash.AddFiles(files);
+            }
+            else if (HasText(e.Data))
+            {
+                var text =
+                    e.Data.GetData(DataFormats.UnicodeText) as string ??
+                    e.Data.GetData(DataFormats.Text) as string ??
+                    "";
+                StashDiagnostics.Write($"drop text length={text.Length}");
+                _stash.AddText(text);
+            }
+            else if (HasBitmap(e.Data))
+            {
+                var image = e.Data.GetData(DataFormats.Bitmap)
+                    as System.Windows.Media.Imaging.BitmapSource;
+                if (image is not null)
+                {
+                    StashDiagnostics.Write(
+                        $"drop bitmap {image.PixelWidth}x{image.PixelHeight}");
+                    _stash.AddBitmap(image);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            StashDiagnostics.WriteError(
+                $"drop read failed: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        UpdateDrawerContent();
+        e.Handled = true;
+    }
+
+    private void EndStashDrag()
+    {
+        _stashDragActive = false;
+        StashDropOverlay.Visibility = Visibility.Collapsed;
+        UpdateDrawerContent();
+    }
+
+    private void UpdateStashDropEffect(DragEventArgs e)
+    {
+        e.Effects = HasFileDrop(e.Data) || HasText(e.Data) || HasBitmap(e.Data)
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private static bool HasFileDrop(System.Windows.IDataObject data) =>
+        data.GetDataPresent(DataFormats.FileDrop);
+
+    private static bool HasText(System.Windows.IDataObject data) =>
+        data.GetDataPresent(DataFormats.UnicodeText) ||
+        data.GetDataPresent(DataFormats.Text);
+
+    private static bool HasBitmap(System.Windows.IDataObject data) =>
+        data.GetDataPresent(DataFormats.Bitmap);
+
+    private static bool HasVirtualFiles(System.Windows.IDataObject data) =>
+        data.GetDataPresent("FileGroupDescriptorW") ||
+        data.GetDataPresent("FileGroupDescriptor");
+
+    private static string FormatDragFormats(System.Windows.IDataObject data)
+    {
+        try
+        {
+            return string.Join(", ", data.GetFormats());
+        }
+        catch (Exception ex)
+        {
+            return $"<{ex.GetType().Name}>";
+        }
     }
 
     /// <summary>
@@ -1078,6 +1792,8 @@ public partial class MusicOverlayWindow : Window
     private const int CmdPauseHideBase = 520;
     private const int CmdPlayerFollow = 700;
     private const int CmdPlayerBase = 701;
+    private const int CmdStashMode = 810;
+    private const int CmdStashClear = 811;
     private const int CmdExit = 501;
     private const int CmdAlignLeft = 600;
     private const int CmdAlignRight = 601;
@@ -1142,6 +1858,11 @@ public partial class MusicOverlayWindow : Window
         AddDisplayMode(layout, "Full (controls on hover)", WidgetDisplayMode.Full);
         AddDisplayMode(layout, "Cover and controls", WidgetDisplayMode.CoverAndControls);
         AddDisplayMode(layout, "Cover only (hover to play/pause)", WidgetDisplayMode.CoverOnly);
+
+        var stash = menu.AddSubmenu("Stash");
+        stash.AddItem("Stash mode", CmdStashMode, _stashMode);
+        stash.AddItem($"Clear stash ({_stash.Count})", CmdStashClear,
+            isEnabled: _stash.Count > 0);
 
         var source = menu.AddSubmenu("Lyric source");
         source.AddItem(LockText(), CmdLyricsLock, _lyricsLocked, _lyricsSource is not null);
@@ -1344,6 +2065,12 @@ public partial class MusicOverlayWindow : Window
                 var index = command - CmdPlayerBase;
                 if (index < _players.Count)
                     PlayerSelectedChanged?.Invoke(this, _players[index].Id);
+                break;
+            case CmdStashMode:
+                SetStashMode(!_stashMode);
+                break;
+            case CmdStashClear:
+                _stash.Clear();
                 break;
             case CmdHideWhenIdle:
                 _hideWhenIdle = !_hideWhenIdle;
