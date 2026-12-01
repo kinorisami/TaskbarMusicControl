@@ -19,14 +19,18 @@ internal sealed record WidgetSettings(
     string PlayerId,
     WidgetBlock Block,
     WidgetAlignment Alignment,
-    bool TaskbarCentered)
+    bool TaskbarCentered,
+    bool StashMode,
+    bool LookupMode,
+    LookupHotkey LookupHotkeyChoice)
 {
     public static WidgetSettings Default { get; } = new(
         WidgetDisplayMode.Full, "", LyricsSourceSettings.Default,
         LyricsMode: false, ShowTranslation: true, StartWithWindows: false,
         HideWhenIdle: false, ManualHidden: false, PauseHideSeconds: 0,
         PlayerId: "", Block: WidgetBlock.Right, Alignment: WidgetAlignment.Right,
-        TaskbarCentered: false);
+        TaskbarCentered: false, StashMode: false, LookupMode: false,
+        LookupHotkeyChoice: LookupHotkey.CtrlAltD);
 }
 
 /// <summary>
@@ -86,7 +90,11 @@ internal static class WidgetSettingsStore
                 entry.PlayerId is null ||
                 entry.Block is null ||
                 entry.Alignment is null ||
-                entry.TaskbarCentered is null;
+                entry.TaskbarCentered is null ||
+                entry.StashMode is null ||
+                entry.LookupMode is null ||
+                entry.LookupHotkeyChoice is null ||
+                entry.LookupHotkeyChoice == LookupHotkey.Off;
 
             return new WidgetSettings(
                 displayMode,
@@ -107,7 +115,14 @@ internal static class WidgetSettingsStore
                 entry.Alignment is { } alignment && Enum.IsDefined(alignment)
                     ? alignment
                     : WidgetAlignment.Right,
-                entry.TaskbarCentered ?? false);
+                entry.TaskbarCentered ?? false,
+                entry.StashMode ?? false,
+                entry.LookupMode ?? false,
+                entry.LookupHotkeyChoice is { } lookupHotkey &&
+                    Enum.IsDefined(lookupHotkey) &&
+                    lookupHotkey != LookupHotkey.Off
+                    ? lookupHotkey
+                    : LookupHotkey.CtrlAltD);
         }
         catch (Exception)
         {
@@ -151,7 +166,10 @@ internal static class WidgetSettingsStore
                         PlayerId = settings.PlayerId,
                         Block = settings.Block,
                         Alignment = settings.Alignment,
-                        TaskbarCentered = settings.TaskbarCentered
+                        TaskbarCentered = settings.TaskbarCentered,
+                        StashMode = settings.StashMode,
+                        LookupMode = settings.LookupMode,
+                        LookupHotkeyChoice = settings.LookupHotkeyChoice
                     }, Options);
                 }
 
@@ -190,5 +208,8 @@ internal static class WidgetSettingsStore
         public WidgetBlock? Block { get; set; }
         public WidgetAlignment? Alignment { get; set; }
         public bool? TaskbarCentered { get; set; }
+        public bool? StashMode { get; set; }
+        public bool? LookupMode { get; set; }
+        public LookupHotkey? LookupHotkeyChoice { get; set; }
     }
 }

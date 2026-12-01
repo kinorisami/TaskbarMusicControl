@@ -9,6 +9,7 @@
         AllowsTransparency="True"
         Background="Transparent"
         Focusable="False"
+        AllowDrop="True"
         SnapsToDevicePixels="True"
         UseLayoutRounding="True">
 
@@ -24,6 +25,47 @@
         <SolidColorBrush x:Key="PlayOverlay" Color="#22000000"/>
         <SolidColorBrush x:Key="PlayOverlayHover" Color="#44000000"/>
         <SolidColorBrush x:Key="PlayOverlayPressed" Color="#66000000"/>
+        <!-- Translucent accent for the drop hint. ReplaceThemeBrush() picks the
+             light or dark accent when the taskbar appearance changes. -->
+        <SolidColorBrush x:Key="StashDropBackground" Color="#33167C69"/>
+        <!-- The delete affordance on a stash chip. A constant dark badge with a
+             white x stays legible on both light and dark taskbars; the red only
+             appears while the pointer is over it. -->
+        <SolidColorBrush x:Key="StashChipDeleteBackground" Color="#CC202124"/>
+        <SolidColorBrush x:Key="StashChipDeleteHover" Color="#E6C42B2B"/>
+        <Style x:Key="StashChipDeleteButton" TargetType="Button">
+            <Setter Property="Width" Value="14"/>
+            <Setter Property="Height" Value="14"/>
+            <Setter Property="FontSize" Value="9"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="{DynamicResource StashChipDeleteBackground}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Content" Value="×"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="DeleteSurface"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="7">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              IsHitTestVisible="False"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="DeleteSurface"
+                                        Property="Background"
+                                        Value="{DynamicResource StashChipDeleteHover}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="TransportButton" TargetType="Button">
             <Setter Property="Width" Value="24"/>
             <Setter Property="Height" Value="32"/>
@@ -111,10 +153,26 @@
             BorderBrush="Transparent"
             BorderThickness="0"
             Padding="0"
+            AllowDrop="True"
+            DragEnter="OnStashDragEnter"
+            DragOver="OnStashDragOver"
+            DragLeave="OnStashDragLeave"
+            Drop="OnStashDrop"
+            MouseEnter="OnRootMouseEnter"
+            MouseLeave="OnRootMouseLeave"
             MouseRightButtonUp="OnRootRightButtonUp"
             MouseWheel="OnRootMouseWheel">
 
         <Grid>
+            <!-- One step of alpha keeps the whole widget hit-testable while the
+                 stash mode is armed. A layered window is hit-tested per pixel,
+                 so without this an external drop over a transparent gap would
+                 fall through to Explorer's taskbar. Invisible by design. -->
+            <Border x:Name="StashDropSurface"
+                    Background="#01FFFFFF"
+                    IsHitTestVisible="False"
+                    Visibility="Collapsed"/>
+
             <!-- Horizontal layout -->
             <Grid x:Name="HorizontalContent">
                 <Grid.ColumnDefinitions>
@@ -220,6 +278,25 @@
                         </Canvas>
                     </StackPanel>
 
+                    <!-- A lookup replaces the song text for a few seconds. -->
+                    <Grid x:Name="LookupPanel"
+                          Height="38"
+                          VerticalAlignment="Center"
+                          ClipToBounds="True"
+                          Visibility="Collapsed">
+                        <TextBlock x:Name="LookupOriginalText"
+                                   Foreground="{DynamicResource TextPrimary}"
+                                   FontWeight="SemiBold"
+                                   FontSize="13"
+                                   TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Top"/>
+                        <TextBlock x:Name="LookupResultText"
+                                   Foreground="{DynamicResource TextSecondary}"
+                                   FontSize="11"
+                                   TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Bottom"/>
+                    </Grid>
+
                     <Grid x:Name="LyricsPanel"
                           Height="38"
                           VerticalAlignment="Center"
@@ -247,6 +324,7 @@
                         ClipToBounds="True"
                         MouseEnter="OnContentMouseEnter"
                         MouseLeave="OnContentMouseLeave">
+                    <Grid>
                     <Grid x:Name="DrawerLayout" VerticalAlignment="Center">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
@@ -254,15 +332,83 @@
                         </Grid.RowDefinitions>
 
                         <Grid Grid.Row="0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
                             <TextBlock x:Name="ProgressText"
+                                       Grid.Column="0"
                                        HorizontalAlignment="Left"
                                        VerticalAlignment="Center"
                                        Foreground="{DynamicResource TextSecondary}"
                                        FontSize="11"
                                        Visibility="Collapsed"/>
+
+                            <!-- The stash shelf takes the progress text's place
+                                 while the mode is on and the shelf is not empty.
+                                 Its chips are built in code. -->
+                            <ScrollViewer x:Name="ShelfScroll"
+                                          Grid.Column="0"
+                                          HorizontalScrollBarVisibility="Hidden"
+                                          VerticalScrollBarVisibility="Disabled"
+                                          CanContentScroll="False"
+                                          Visibility="Collapsed"
+                                          Background="#01FFFFFF"
+                                          Margin="0,0,8,0"
+                                          MouseWheel="OnShelfMouseWheel">
+                                <StackPanel x:Name="ShelfRail"
+                                            Orientation="Horizontal"
+                                            VerticalAlignment="Center"/>
+                            </ScrollViewer>
+
                             <StackPanel x:Name="PlaybackControls"
+                                        Grid.Column="1"
                                         Orientation="Horizontal"
                                         VerticalAlignment="Center">
+
+                            <Button x:Name="LookupButton"
+                                    Style="{StaticResource TransportButton}"
+                                    Width="24"
+                                    Content="A"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Visibility="Collapsed"
+                                    AutomationProperties.Name="Toggle lookup mode"
+                                    Click="OnLookupClick"/>
+
+                            <Button x:Name="StashButton"
+                                    Style="{StaticResource TransportButton}"
+                                    Width="24"
+                                    Visibility="Collapsed"
+                                    AutomationProperties.Name="Toggle stash mode"
+                                    Click="OnStashClick">
+                                <Grid Width="24" Height="32">
+                                    <TextBlock Text="▤"
+                                               FontSize="12"
+                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               IsHitTestVisible="False"/>
+                                    <Border x:Name="StashCountBadge"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Top"
+                                            Margin="0,3,1,0"
+                                            MinWidth="11"
+                                            Height="11"
+                                            CornerRadius="5.5"
+                                            Background="{DynamicResource Accent}"
+                                            Visibility="Collapsed">
+                                        <TextBlock x:Name="StashCountText"
+                                                   Text="0"
+                                                   Foreground="White"
+                                                   FontSize="7"
+                                                   FontWeight="SemiBold"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center"/>
+                                    </Border>
+                                </Grid>
+                            </Button>
 
                             <Button x:Name="CopyButton"
                                     Style="{StaticResource TransportButton}"
@@ -320,33 +466,103 @@
 
                         <!-- The hit area is taller than the 3 px bar so the bar is
                              comfortable to click; #01FFFFFF keeps it hit-testable
-                             on a layered window. -->
-                        <Border x:Name="ProgressHit"
-                                Grid.Row="1"
-                                Height="12"
-                                Margin="0,2,0,0"
-                                Background="#01FFFFFF"
-                                Visibility="Collapsed"
-                                MouseLeftButtonDown="OnProgressMouseDown"
-                                MouseMove="OnProgressMouseMove"
-                                MouseLeftButtonUp="OnProgressMouseUp"
-                                LostMouseCapture="OnProgressLostCapture">
-                            <Border x:Name="ProgressTrack"
-                                    Height="3"
-                                    VerticalAlignment="Center"
-                                    CornerRadius="1.5"
-                                    Background="{DynamicResource PlayOverlay}">
-                                <Border x:Name="ProgressFill"
-                                        HorizontalAlignment="Left"
-                                        Width="0"
+                             on a layered window. While a shelf chip is hovered
+                             the bar steps aside for the chip's name. -->
+                        <Grid Grid.Row="1" Margin="0,2,0,0">
+                            <Border x:Name="ProgressHit"
+                                    Height="12"
+                                    Background="#01FFFFFF"
+                                    Visibility="Collapsed"
+                                    MouseLeftButtonDown="OnProgressMouseDown"
+                                    MouseMove="OnProgressMouseMove"
+                                    MouseLeftButtonUp="OnProgressMouseUp"
+                                    LostMouseCapture="OnProgressLostCapture">
+                                <Border x:Name="ProgressTrack"
+                                        Height="3"
+                                        VerticalAlignment="Center"
                                         CornerRadius="1.5"
-                                        Background="{DynamicResource Accent}"/>
+                                        Background="{DynamicResource PlayOverlay}">
+                                    <Border x:Name="ProgressFill"
+                                            HorizontalAlignment="Left"
+                                            Width="0"
+                                            CornerRadius="1.5"
+                                            Background="{DynamicResource Accent}"/>
+                                </Border>
                             </Border>
-                        </Border>
+                            <TextBlock x:Name="ShelfHoverText"
+                                       Visibility="Collapsed"
+                                       IsHitTestVisible="False"
+                                       FontSize="10"
+                                       Foreground="{DynamicResource TextSecondary}"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+                    </Grid>
+
+                    <!-- While a lookup is on screen, hovering opens the
+                         drawer with the full entry instead of the controls.
+                         The text scrolls; the copy button copies it. -->
+                    <Border x:Name="LookupDetailPanel"
+                            Margin="10,4,10,4"
+                            Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ScrollViewer Grid.Column="0"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          Background="#01FFFFFF">
+                                <StackPanel>
+                                    <TextBlock x:Name="LookupDetailQuery"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimary}"
+                                               TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="LookupDetailBody"
+                                               FontSize="10"
+                                               Foreground="{DynamicResource TextSecondary}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                            <Button x:Name="LookupDetailCopyButton"
+                                    Grid.Column="1"
+                                    Style="{StaticResource TransportButton}"
+                                    Width="24"
+                                    Height="32"
+                                    Content="&#xE8C8;"
+                                    FontFamily="Segoe Fluent Icons"
+                                    FontSize="12"
+                                    VerticalAlignment="Top"
+                                    AutomationProperties.Name="Copy the lookup result"
+                                    Click="OnCopyClick"/>
+                        </Grid>
+                    </Border>
                     </Grid>
                 </Border>
             </Grid>
 
+            <!-- Drop hint. Never takes hit-testing: the window itself is the
+                 OLE drop target. -->
+            <Border x:Name="StashDropOverlay"
+                    Background="{DynamicResource StashDropBackground}"
+                    BorderBrush="{DynamicResource Accent}"
+                    BorderThickness="2"
+                    CornerRadius="6"
+                    Margin="1"
+                    IsHitTestVisible="False"
+                    Visibility="Collapsed">
+                <TextBlock Text="Drop to stash"
+                           Foreground="{DynamicResource TextPrimary}"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           HorizontalAlignment="Left"
+                           VerticalAlignment="Center"
+                           Margin="60,0,12,0"
+                           TextTrimming="CharacterEllipsis"/>
+            </Border>
         </Grid>
     </Border>
 </Window>

@@ -92,6 +92,11 @@ internal sealed class TaskbarMusicWidgetService
     private WidgetBlock _block = WidgetBlock.Right;
     private WidgetAlignment _alignment = WidgetAlignment.Right;
     private bool _taskbarCentered;
+    private bool _stashMode;
+    private bool _lookupMode;
+    private LookupHotkey _lookupHotkey = LookupHotkey.CtrlAltD;
+    private readonly LookupService _lookupService = new();
+    private CancellationTokenSource? _lookupCancellation;
     private WidgetDisplayMode _displayMode = WidgetDisplayMode.Full;
     private LyricsSourceSettings _lyricsSourceSettings = LyricsSourceSettings.Default;
     private TimeSpan _lyricsOffset;
@@ -144,6 +149,9 @@ internal sealed class TaskbarMusicWidgetService
         _block = settings.Block;
         _alignment = settings.Alignment;
         _taskbarCentered = settings.TaskbarCentered;
+        _stashMode = settings.StashMode;
+        _lookupMode = settings.LookupMode;
+        _lookupHotkey = settings.LookupHotkeyChoice;
 
         // Only when the file was missing or a key was absent: the defaults of the
         // new keys are written once, not on every start.
@@ -159,6 +167,7 @@ internal sealed class TaskbarMusicWidgetService
         _mediaSessionService.SelectPlayer(_playerId);
         _mediaSessionService.PlayersChanged += OnPlayersChanged;
         StartTrayIcon();
+        ApplyLookupHotkey();
         await _mediaSessionService.InitializeAsync();
 
         var layouts = await Task.Run(DetectTaskbarLayouts);
@@ -229,6 +238,9 @@ internal sealed class TaskbarMusicWidgetService
         overlay.StartupChanged += OnStartupChanged;
         overlay.HideWhenIdleChanged += OnHideWhenIdleChanged;
         overlay.ManualHiddenChanged += OnManualHiddenChanged;
+        overlay.StashModeChanged += OnStashModeChanged;
+        overlay.LookupModeChanged += OnLookupModeChanged;
+        overlay.LookupHotkeyChanged += OnLookupHotkeyChanged;
         overlay.PauseHideChanged += OnPauseHideChanged;
         overlay.PlayerSelectedChanged += OnPlayerSelectedChanged;
         overlay.DisplayModeChanged += OnDisplayModeChanged;
@@ -243,6 +255,9 @@ internal sealed class TaskbarMusicWidgetService
         overlay.SetStartWithWindows(_startWithWindows);
         overlay.SetHideWhenIdle(_hideWhenIdle);
         overlay.SetManualHidden(_manualHidden);
+        overlay.SetStashMode(_stashMode);
+        overlay.SetLookupMode(_lookupMode);
+        overlay.SetLookupHotkey(_lookupHotkey);
         overlay.SetPauseHideSeconds(_pauseHideSeconds);
         overlay.SetPlayerOptions(
             _mediaSessionService.Players, _mediaSessionService.ActivePlayerId, _playerId);
@@ -282,7 +297,7 @@ internal sealed class TaskbarMusicWidgetService
         _lyricsMode, _showTranslation, _startWithWindows, _hideWhenIdle,
         _manualHidden, _pauseHideSeconds, _playerId,
         _block, _alignment,
-        _taskbarCentered));
+        _taskbarCentered, _stashMode, _lookupMode, _lookupHotkey));
 
     private void OnDisplayModeChanged(object? sender, WidgetDisplayMode mode)
     {
@@ -576,6 +591,7 @@ internal sealed class TaskbarMusicWidgetService
             _trayIcon = new TrayIcon();
             _trayIcon.MenuRequested += OnTrayMenuRequested;
             _trayIcon.ToggleRequested += OnTrayToggleRequested;
+            _trayIcon.LookupHotkeyRequested += OnLookupHotkeyRequested;
         }
         catch (Exception)
         {
@@ -751,6 +767,126 @@ internal sealed class TaskbarMusicWidgetService
     {
         _showTranslation = enabled;
         SaveSettings();
+    }
+
+    private void OnStashModeChanged(object? sender, bool enabled)
+    {
+        _stashMode = enabled;
+        SaveSettings();
+    }
+
+    private void OnLookupModeChanged(object? sender, bool enabled)
+    {
+        _lookupMode = enabled;
+        SaveSettings();
+        ApplyLookupHotkey();
+        if (!enabled)
+            _lookupCancellation?.Cancel();
+    }
+
+    private void OnLookupHotkeyChanged(object? sender, LookupHotkey hotkey)
+    {
+        _lookupHotkey = hotkey;
+        SaveSettings();
+        ApplyLookupHotkey();
+    }
+
+    private void ApplyLookupHotkey()
+    {
+        if (_trayIcon is null)
+            return;
+
+        if (!_lookupMode)
+        {
+            _trayIcon.UnregisterLookupHotkey();
+            return;
+        }
+
+        var (modifiers, key) = LookupHotkeyInfo.ToNative(_lookupHotkey);
+        _trayIcon.RegisterLookupHotkey(modifiers, key);
+    }
+
+    private void OnLookupHotkeyRequested() => _ = TriggerLookupAsync();
+
+    /// <summary>
+    /// The explicit lookup: read the current selection through UI Automation,
+    /// then ask the dictionary off the UI thread. The widget is a
+    /// WS_EX_NOACTIVATE child of the taskbar, so the app the selection belongs
+    /// to keeps the focus; nothing is read until the user presses the shortcut.
+    /// </summary>
+    private async Task TriggerLookupAsync()
+    {
+        if (!_lookupMode || _overlay is not { } overlay)
+            return;
+
+        _lookupCancellation?.Cancel();
+        var cancellation = new CancellationTokenSource();
+        _lookupCancellation = cancellation;
+        try
+        {
+            string? selection;
+            try
+            {
+                selection = await Task.Run(
+                    SelectionReader.ReadSelectedText, cancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (cancellation.IsCancellationRequested ||
+                !ReferenceEquals(_overlay, overlay) ||
+                string.IsNullOrWhiteSpace(selection))
+                return;
+
+            var query = LookupService.Normalize(selection);
+            if (query.Length == 0)
+                return;
+
+            await overlay.Dispatcher.InvokeAsync(() =>
+            {
+                if (ReferenceEquals(_overlay, overlay) && _lookupMode)
+                    overlay.ShowLookupPending(query);
+            });
+
+            LookupResult? result;
+            try
+            {
+                result = await _lookupService.LookupAsync(
+                    query, cancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (cancellation.IsCancellationRequested ||
+                !ReferenceEquals(_overlay, overlay))
+                return;
+
+            await overlay.Dispatcher.InvokeAsync(() =>
+            {
+                if (!ReferenceEquals(_overlay, overlay) || !_lookupMode)
+                    return;
+                if (result is null)
+                    overlay.ShowLookupError(query);
+                else
+                    overlay.ShowLookupResult(
+                        query, result.ShortExplain, result.FullExplain);
+            });
+        }
+        catch (Exception ex)
+        {
+            LookupDiagnostics.WriteError(
+                $"trigger failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            if (ReferenceEquals(_lookupCancellation, cancellation))
+                _lookupCancellation = null;
+            cancellation.Dispose();
+        }
     }
 
     private void OnLyricsModeChanged(object? sender, bool enabled)
