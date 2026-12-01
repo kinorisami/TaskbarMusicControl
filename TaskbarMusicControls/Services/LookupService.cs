@@ -8,7 +8,6 @@ using System.Text.RegularExpressions;
 namespace TaskbarMusicControls.Services;
 
 internal sealed record LookupResult(
-    string Query,
     string ShortExplain,
     string FullExplain);
 
@@ -173,7 +172,7 @@ internal sealed class LookupService
                 }
             }
 
-            return FromTranslation(query, builder.ToString());
+            return FromTranslation(builder.ToString());
         }
         catch (OperationCanceledException)
         {
@@ -211,8 +210,7 @@ internal sealed class LookupService
                 !data.TryGetProperty("translatedText", out var textElement))
                 return null;
 
-            return FromTranslation(
-                query, textElement.GetString() ?? "");
+            return FromTranslation(textElement.GetString() ?? "");
         }
         catch (OperationCanceledException)
         {
@@ -226,14 +224,14 @@ internal sealed class LookupService
         }
     }
 
-    private static LookupResult? FromTranslation(string query, string text)
+    private static LookupResult? FromTranslation(string text)
     {
         text = text.Trim();
         if (text.Length == 0)
             return null;
         if (text.Length > MaxExplainChars)
             text = text[..MaxExplainChars];
-        return new LookupResult(query, Shorten(text), text);
+        return new LookupResult(Shorten(text), text);
     }
 
     /// <summary>
@@ -289,7 +287,7 @@ internal sealed class LookupService
             if (explain.Length > MaxExplainChars)
                 explain = explain[..MaxExplainChars];
 
-            return new LookupResult(query, Shorten(explain), explain);
+            return new LookupResult(Shorten(explain), explain);
         }
         catch (Exception ex)
         {

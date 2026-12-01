@@ -25,7 +25,6 @@ internal sealed class StashItem
     public long SizeBytes { get; set; }
     public string? RelativePath { get; set; }
     public string? Text { get; set; }
-    public string? OriginalPath { get; set; }
     public DateTimeOffset AddedAt { get; set; }
 
     /// <summary>
@@ -177,7 +176,6 @@ internal sealed class StashService
                     Kind = kind,
                     Name = name,
                     SizeBytes = info.Length,
-                    OriginalPath = path,
                     AddedAt = DateTimeOffset.Now,
                     IsPending = true
                 };
