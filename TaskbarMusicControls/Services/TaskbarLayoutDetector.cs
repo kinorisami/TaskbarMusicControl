@@ -145,8 +145,7 @@ internal sealed class TaskbarLayoutDetector
                     "Taskbar.TaskListButton",
                     StringComparison.Ordinal))
                 state.AppButtonsBounds = Union(state.AppButtonsBounds, bounds);
-            else if (className.StartsWith("SystemTray.", StringComparison.Ordinal) ||
-                     className == "TrayNotifyWnd")
+            else if (IsSystemTrayClass(className))
                 state.SystemTrayBounds = Union(state.SystemTrayBounds, bounds);
 
             state.Dump?.AppendLine(
@@ -156,8 +155,10 @@ internal sealed class TaskbarLayoutDetector
                 return;
 
             // The frame's direct children are the icon group - the Start, search
-            // and task view buttons as well as the task list buttons - while the
-            // system tray sits outside it.
+            // and task view buttons as well as the task list buttons. Since
+            // Windows 11 build 26300.10251 the system tray buttons are children of
+            // the frame as well, so they have to be excluded or the group would
+            // span the whole taskbar and overlap the tray.
             var isFrame = className.StartsWith(
                 "Taskbar.TaskbarFrame",
                 StringComparison.Ordinal);
@@ -169,11 +170,17 @@ internal sealed class TaskbarLayoutDetector
                 var next = walker.GetNextSibling(child, cache);
                 if (isFrame)
                 {
-                    state.ContentBounds = Union(
-                        state.ContentBounds,
-                        GetCached<Rect>(
-                            child,
-                            AutomationElement.BoundingRectangleProperty));
+                    var childClass = GetCached<string>(
+                        child,
+                        AutomationElement.ClassNameProperty) ?? string.Empty;
+                    if (!IsSystemTrayClass(childClass))
+                    {
+                        state.ContentBounds = Union(
+                            state.ContentBounds,
+                            GetCached<Rect>(
+                                child,
+                                AutomationElement.BoundingRectangleProperty));
+                    }
                 }
 
                 ScanTree(child, state, depth + 1, cache);
@@ -189,6 +196,10 @@ internal sealed class TaskbarLayoutDetector
             // Ignore inaccessible UIA nodes and continue with other taskbar windows.
         }
     }
+
+    private static bool IsSystemTrayClass(string className) =>
+        className.StartsWith("SystemTray.", StringComparison.Ordinal) ||
+        className == "TrayNotifyWnd";
 
     private static T GetCached<T>(AutomationElement element, AutomationProperty property)
     {
