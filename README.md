@@ -37,11 +37,8 @@
 - 支持三种隐藏方式：手动隐藏、无播放时隐藏、暂停超时隐藏。
 
 ## 显示布局
+<img width="879" height="99" alt="动画" src="https://github.com/user-attachments/assets/6a9a0b82-26e6-41d0-bd2b-923f9aa992e4" />
 
-<img width="612" height="84" alt="image" src="https://github.com/user-attachments/assets/d86606ec-a80e-455d-9d88-4528991e1a54" />
-<img width="612" height="84" alt="image" src="https://github.com/user-attachments/assets/c57f909d-c22b-4a53-a262-70e97c4e52c5" />
-<img width="2560" height="84" alt="image" src="https://github.com/user-attachments/assets/39170e90-c827-454b-97fe-f72b75d06370" />
-<img width="2560" height="84" alt="image" src="https://github.com/user-attachments/assets/68f5bed3-bc58-409a-b910-d75494a29516" />
 
 
 | 布局 | 内容 |
