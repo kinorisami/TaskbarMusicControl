@@ -63,8 +63,8 @@
 
 | 发布包 | 说明 |
 |---|---|
-| `TaskbarMusicControls-v1.0.2-win-x64-standalone` | **推荐**。运行时已打包进去，目标机器无需安装任何东西。 |
-| `TaskbarMusicControls-v1.0.2-win-x64-net10` | 体积更小，但目标机器需要预装 .NET 10 桌面运行时。 |
+| `TaskbarMusicControls-v1.0.3-win-x64-standalone` | **推荐**。运行时已打包进去，目标机器无需安装任何东西。 |
+| `TaskbarMusicControls-v1.0.3-win-x64-net10` | 体积更小，但目标机器需要预装 .NET 10 桌面运行时。 |
 
 - 同一时刻只允许运行一个实例，重复启动会被拒绝。
 - 如果希望开机自动启动，右键组件（或托盘图标）→ `Start with Windows`。
@@ -248,7 +248,7 @@ dotnet publish .\TaskbarMusicControls\TaskbarMusicControls.csproj -c Release -r 
   --self-contained true -p:PublishSingleFile=true `
   -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
   -p:DebugType=None -p:DebugSymbols=false `
-  -o .\TaskbarMusicControls-v1.0.2-win-x64-standalone
+  -o .\TaskbarMusicControls-v1.0.3-win-x64-standalone
 ```
 
 生成依赖已安装的 .NET Desktop Runtime 的单文件发布目录：
@@ -257,13 +257,13 @@ dotnet publish .\TaskbarMusicControls\TaskbarMusicControls.csproj -c Release -r 
 dotnet publish .\TaskbarMusicControls\TaskbarMusicControls.csproj -c Release -r win-x64 `
   --no-self-contained -p:PublishSingleFile=true `
   -p:DebugType=None -p:DebugSymbols=false `
-  -o .\TaskbarMusicControls-v1.0.2-win-x64-net10
+  -o .\TaskbarMusicControls-v1.0.3-win-x64-net10
 ```
 
 两种发布目录都生成在项目根目录下：
 
-- `TaskbarMusicControls-v1.0.2-win-x64-standalone`：**独立发布**，运行时已打包进去，目标机器无需安装任何东西 —— 分发给用户请用这个。
-- `TaskbarMusicControls-v1.0.2-win-x64-net10`：**依赖 .NET 10 桌面运行时**，体积更小，但目标机器没有安装 .NET 10 Desktop Runtime 时会弹出“需要下载运行时”的提示。
+- `TaskbarMusicControls-v1.0.3-win-x64-standalone`：**独立发布**，运行时已打包进去，目标机器无需安装任何东西 —— 分发给用户请用这个。
+- `TaskbarMusicControls-v1.0.3-win-x64-net10`：**依赖 .NET 10 桌面运行时**，体积更小，但目标机器没有安装 .NET 10 Desktop Runtime 时会弹出“需要下载运行时”的提示。
 
 ## 致谢与依赖 (Credits)
 
