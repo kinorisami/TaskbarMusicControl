@@ -20,17 +20,14 @@ internal sealed record WidgetSettings(
     WidgetBlock Block,
     WidgetAlignment Alignment,
     bool TaskbarCentered,
-    bool StashMode,
-    bool LookupMode,
-    LookupHotkey LookupHotkeyChoice)
+    bool StashMode)
 {
     public static WidgetSettings Default { get; } = new(
         WidgetDisplayMode.Full, "", LyricsSourceSettings.Default,
         LyricsMode: false, ShowTranslation: true, StartWithWindows: false,
         HideWhenIdle: false, ManualHidden: false, PauseHideSeconds: 0,
         PlayerId: "", Block: WidgetBlock.Right, Alignment: WidgetAlignment.Right,
-        TaskbarCentered: false, StashMode: false, LookupMode: false,
-        LookupHotkeyChoice: LookupHotkey.CtrlAltD);
+        TaskbarCentered: false, StashMode: false);
 }
 
 /// <summary>
@@ -91,10 +88,7 @@ internal static class WidgetSettingsStore
                 entry.Block is null ||
                 entry.Alignment is null ||
                 entry.TaskbarCentered is null ||
-                entry.StashMode is null ||
-                entry.LookupMode is null ||
-                entry.LookupHotkeyChoice is null ||
-                entry.LookupHotkeyChoice == LookupHotkey.Off;
+                entry.StashMode is null;
 
             return new WidgetSettings(
                 displayMode,
@@ -116,13 +110,7 @@ internal static class WidgetSettingsStore
                     ? alignment
                     : WidgetAlignment.Right,
                 entry.TaskbarCentered ?? false,
-                entry.StashMode ?? false,
-                entry.LookupMode ?? false,
-                entry.LookupHotkeyChoice is { } lookupHotkey &&
-                    Enum.IsDefined(lookupHotkey) &&
-                    lookupHotkey != LookupHotkey.Off
-                    ? lookupHotkey
-                    : LookupHotkey.CtrlAltD);
+                entry.StashMode ?? false);
         }
         catch (Exception)
         {
@@ -167,9 +155,7 @@ internal static class WidgetSettingsStore
                         Block = settings.Block,
                         Alignment = settings.Alignment,
                         TaskbarCentered = settings.TaskbarCentered,
-                        StashMode = settings.StashMode,
-                        LookupMode = settings.LookupMode,
-                        LookupHotkeyChoice = settings.LookupHotkeyChoice
+                        StashMode = settings.StashMode
                     }, Options);
                 }
 
@@ -209,7 +195,5 @@ internal static class WidgetSettingsStore
         public WidgetAlignment? Alignment { get; set; }
         public bool? TaskbarCentered { get; set; }
         public bool? StashMode { get; set; }
-        public bool? LookupMode { get; set; }
-        public LookupHotkey? LookupHotkeyChoice { get; set; }
     }
 }
