@@ -1,0 +1,123 @@
+name: Release
+
+on:
+  push:
+    tags: [ "v*" ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release, e.g. v1.0.1 (the tag must already exist)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+          cache: true
+          cache-dependency-path: "**/*.csproj"
+
+      - name: Resolve tag and version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+          }
+          $tag = $tag.Trim()
+          if (-not $tag.StartsWith("v")) { throw "Tag '$tag' must start with 'v'." }
+          if (-not (git tag --list $tag)) { throw "Tag '$tag' does not exist. Create and push it first." }
+          $version = $tag.Substring(1)
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing $tag (version $version)"
+
+      - name: Build (Release)
+        run: dotnet build TaskbarMusicControls.slnx -c Release -p:Version=${{ steps.meta.outputs.version }}
+
+      - name: Publish standalone build
+        run: >
+          dotnet publish TaskbarMusicControls/TaskbarMusicControls.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:Version=${{ steps.meta.outputs.version }}
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=None -p:DebugSymbols=false
+          -o ./out/TaskbarMusicControls-v${{ steps.meta.outputs.version }}-win-x64-standalone
+
+      - name: Publish framework-dependent build
+        run: >
+          dotnet publish TaskbarMusicControls/TaskbarMusicControls.csproj
+          -c Release -r win-x64 --no-self-contained
+          -p:Version=${{ steps.meta.outputs.version }}
+          -p:PublishSingleFile=true
+          -p:DebugType=None -p:DebugSymbols=false
+          -o ./out/TaskbarMusicControls-v${{ steps.meta.outputs.version }}-win-x64-net10
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $version = "${{ steps.meta.outputs.version }}"
+          $packages = @(
+            "TaskbarMusicControls-v$version-win-x64-standalone",
+            "TaskbarMusicControls-v$version-win-x64-net10"
+          )
+          foreach ($name in $packages) {
+            $dir = Join-Path $PWD "out/$name"
+            if (-not (Test-Path $dir)) { throw "Publish folder '$name' is missing." }
+            $exe = Join-Path $dir "TaskbarMusicControls.exe"
+            "{0} -> {1} MB, version {2}" -f $name, [math]::Round((Get-Item $exe).Length / 1MB, 1), (Get-Item $exe).VersionInfo.ProductVersion
+            $zip = Join-Path $PWD ("out/{0}.zip" -f $name)
+            if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
+            $archive = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Create)
+            try {
+              foreach ($file in Get-ChildItem -Path $dir -File -Recurse) {
+                $rel = $file.FullName.Substring($dir.Length).TrimStart('\', '/') -replace '\\', '/'
+                [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, "$name/$rel", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+              }
+            } finally {
+              $archive.Dispose()
+            }
+            "{0}.zip -> {1} MB" -f $name, [math]::Round((Get-Item $zip).Length / 1MB, 1)
+          }
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Taskbar Music Controls ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            | 鍖?/ Package | 璇存槑 |
+            |---|---|
+            | `TaskbarMusicControls-v${{ steps.meta.outputs.version }}-win-x64-standalone.zip` | **鎺ㄨ崘銆?* 杩愯鏃跺凡鎵撳寘锛岀洰鏍囨満鍣ㄦ棤闇€瀹夎 .NET銆?|
+            | `TaskbarMusicControls-v${{ steps.meta.outputs.version }}-win-x64-net10.zip` | 浣撶Н鏇村皬锛屼絾鐩爣鏈哄櫒闇€瑕侀瑁?.NET 10 妗岄潰杩愯鏃躲€?|
+
+            瑙ｅ帇鍚庣洿鎺ヨ繍琛?`TaskbarMusicControls.exe`锛屾棤闇€瀹夎銆?
+            Extract the archive and run `TaskbarMusicControls.exe` - no installation needed.
+          files: |
+            out/*.zip

@@ -123,17 +123,6 @@ public partial class MusicOverlayWindow : Window
         Interval = TimeSpan.FromMilliseconds(250)
     };
     private Button? _stashPendingDeleteButton;
-
-    private bool _lookupMode;
-    private LookupHotkey _lookupHotkey = LookupHotkey.CtrlAltD;
-    private bool _lookupActive;
-    private string _lookupQuery = "";
-    private string _lookupShort = "";
-    private string _lookupFull = "";
-    private readonly DispatcherTimer _lookupTimer = new()
-    {
-        Interval = TimeSpan.FromSeconds(8)
-    };
     private readonly DispatcherTimer _drawerHideTimer = new()
     {
         Interval = TimeSpan.FromMilliseconds(150)
@@ -199,8 +188,6 @@ public partial class MusicOverlayWindow : Window
     internal event Action<object?, bool>? LyricsLockChanged;
     internal event Action<object?, bool>? TranslationChanged;
     internal event Action<object?, bool>? StashModeChanged;
-    internal event Action<object?, bool>? LookupModeChanged;
-    internal event Action<object?, LookupHotkey>? LookupHotkeyChanged;
     internal event Action<object?, bool>? StartupChanged;
     internal event Action<object?, bool>? HideWhenIdleChanged;
     internal event Action<object?, bool>? ManualHiddenChanged;
@@ -245,13 +232,11 @@ public partial class MusicOverlayWindow : Window
         Closed += OnWindowClosed;
         _drawerHideTimer.Tick += OnDrawerHideTimerTick;
         _stashDeleteRevealTimer.Tick += OnStashDeleteRevealTick;
-        _lookupTimer.Tick += (_, _) => ClearLookup();
         _progressTimer.Tick += (_, _) => RenderProgress();
         _copyFeedbackTimer.Tick += (_, _) =>
         {
             _copyFeedbackTimer.Stop();
             CopyButton.Content = CopyGlyph;
-            LookupDetailCopyButton.Content = CopyGlyph;
         };
         _stash.ItemsChanged += OnStashItemsChanged;
         ApplyTaskbarTheme();
@@ -315,7 +300,6 @@ public partial class MusicOverlayWindow : Window
         SetThemeBrush("StashDropBackground", light ? 0x33167C69u : 0x334CC2A8u);
         SetLyricsMode(_lyricsMode);
         UpdateStashButtonVisuals();
-        UpdateLookupButtonVisuals();
     }
 
     private void SetThemeBrush(string key, uint argb)
@@ -446,9 +430,6 @@ public partial class MusicOverlayWindow : Window
     {
         _lyrics = lyrics;
         _lastLyricsPosition = position;
-        if (_lookupActive)
-            return;
-
         var lyricPosition = position - _lyricsOffset;
         if (lyricPosition < TimeSpan.Zero)
             lyricPosition = TimeSpan.Zero;
@@ -700,7 +681,6 @@ public partial class MusicOverlayWindow : Window
         ProgressHit.Visibility = Visibility.Collapsed;
         ShelfScroll.Visibility = Visibility.Collapsed;
         ShelfHoverText.Visibility = Visibility.Collapsed;
-        LookupButton.Visibility = Visibility.Collapsed;
         StashButton.Visibility = Visibility.Collapsed;
         CopyButton.Visibility = Visibility.Collapsed;
         TranslationButton.Visibility = Visibility.Collapsed;
@@ -710,7 +690,6 @@ public partial class MusicOverlayWindow : Window
         _drawerOpen = false;
         _drawerHideTimer.Stop();
         _progressTimer.Stop();
-        UpdateLookupDetailVisibility();
     }
 
     /// <summary>
@@ -731,7 +710,6 @@ public partial class MusicOverlayWindow : Window
         PlaybackControls.Margin = new Thickness(0);
         ProgressText.Visibility = Visibility.Visible;
         ProgressHit.Visibility = Visibility.Visible;
-        LookupButton.Visibility = Visibility.Visible;
         StashButton.Visibility = Visibility.Visible;
         CopyButton.Visibility = Visibility.Visible;
         TranslationButton.Visibility = Visibility.Visible;
@@ -739,7 +717,6 @@ public partial class MusicOverlayWindow : Window
         UpdateProgressCursor();
         RenderProgress();
         UpdateDrawerContent();
-        UpdateLookupDetailVisibility();
         ApplyDrawerRestState();
     }
 
@@ -885,7 +862,7 @@ public partial class MusicOverlayWindow : Window
 
     private void OnCopyClick(object sender, RoutedEventArgs e)
     {
-        var text = _lookupActive ? LookupCopyText() : CurrentLyricText();
+        var text = CurrentLyricText();
         if (string.IsNullOrWhiteSpace(text))
             return;
 
@@ -900,8 +877,7 @@ public partial class MusicOverlayWindow : Window
             return;
         }
 
-        if (sender is Button button)
-            button.Content = CopiedGlyph;
+        CopyButton.Content = CopiedGlyph;
         _copyFeedbackTimer.Stop();
         _copyFeedbackTimer.Start();
     }
@@ -978,7 +954,7 @@ public partial class MusicOverlayWindow : Window
     /// </summary>
     private void ApplyHiddenState()
     {
-        var visible = !_hidden || _stashMode || _lookupActive;
+        var visible = !_hidden || _stashMode;
         Opacity = visible ? 1 : 0;
         IsHitTestVisible = visible;
         if (!visible)
@@ -1157,7 +1133,6 @@ public partial class MusicOverlayWindow : Window
         if (shelf)
         {
             ProgressText.Visibility = Visibility.Collapsed;
-            LookupButton.Visibility = Visibility.Collapsed;
             CopyButton.Visibility = Visibility.Collapsed;
             TranslationButton.Visibility = Visibility.Collapsed;
             LyricsButton.Visibility = Visibility.Collapsed;
@@ -1172,7 +1147,6 @@ public partial class MusicOverlayWindow : Window
             return;
 
         ProgressText.Visibility = Visibility.Visible;
-        LookupButton.Visibility = Visibility.Visible;
         CopyButton.Visibility = Visibility.Visible;
         TranslationButton.Visibility = Visibility.Visible;
         LyricsButton.Visibility = Visibility.Visible;
@@ -1579,164 +1553,6 @@ public partial class MusicOverlayWindow : Window
             ShelfScroll.HorizontalOffset - e.Delta);
     }
 
-    // ---- Lookup ------------------------------------------------------------
-
-    private void OnLookupClick(object sender, RoutedEventArgs e) =>
-        ToggleLookupMode();
-
-    private void ToggleLookupMode()
-    {
-        SetLookupMode(!_lookupMode);
-        LookupModeChanged?.Invoke(this, _lookupMode);
-    }
-
-    internal void SetLookupMode(bool enabled)
-    {
-        _lookupMode = enabled;
-        if (!enabled)
-            ClearLookup();
-        UpdateLookupButtonVisuals();
-        LookupDiagnostics.Write($"lookup mode {(enabled ? "on" : "off")}");
-    }
-
-    internal void SetLookupHotkey(LookupHotkey hotkey) =>
-        _lookupHotkey = hotkey;
-
-    private void UpdateLookupButtonVisuals() =>
-        LookupButton.Foreground = (Brush)Resources[
-            _lookupMode ? "Accent" : "IconForeground"];
-
-    internal void ShowLookupPending(string query)
-    {
-        _lookupActive = true;
-        _lookupTimer.Stop();
-        _lookupQuery = query;
-        _lookupShort = "Looking up…";
-        _lookupFull = "";
-        LookupOriginalText.Text = query;
-        LookupResultText.Text = _lookupShort;
-        LookupDetailQuery.Text = query;
-        LookupDetailBody.Text = _lookupShort;
-        ShowLookupPanel();
-        UpdateLookupDetailVisibility();
-        CopyButton.IsEnabled = true;
-        ApplyHiddenState();
-    }
-
-    internal void ShowLookupResult(
-        string query, string shortExplain, string fullExplain)
-    {
-        _lookupActive = true;
-        _lookupTimer.Stop();
-        _lookupQuery = query;
-        _lookupShort = shortExplain;
-        _lookupFull = fullExplain;
-        LookupOriginalText.Text = query;
-        LookupResultText.Text = shortExplain;
-        LookupDetailQuery.Text = query;
-        LookupDetailBody.Text = fullExplain;
-        ShowLookupPanel();
-        UpdateLookupDetailVisibility();
-        CopyButton.IsEnabled = true;
-        ApplyHiddenState();
-        if (!IsMouseOver)
-            _lookupTimer.Start();
-    }
-
-    internal void ShowLookupError(string query)
-    {
-        _lookupActive = true;
-        _lookupTimer.Stop();
-        _lookupQuery = query;
-        _lookupShort = "Lookup failed";
-        _lookupFull = "";
-        LookupOriginalText.Text = query;
-        LookupResultText.Text = _lookupShort;
-        LookupDetailQuery.Text = query;
-        LookupDetailBody.Text = _lookupShort;
-        ShowLookupPanel();
-        UpdateLookupDetailVisibility();
-        CopyButton.IsEnabled = true;
-        ApplyHiddenState();
-        if (!IsMouseOver)
-            _lookupTimer.Start();
-    }
-
-    internal void ClearLookup()
-    {
-        _lookupTimer.Stop();
-        if (!_lookupActive)
-            return;
-
-        _lookupActive = false;
-        LookupPanel.Visibility = Visibility.Collapsed;
-        UpdateLookupDetailVisibility();
-        RestoreLookupContent();
-        ApplyHiddenState();
-    }
-
-    private void ShowLookupPanel()
-    {
-        LookupPanel.Visibility = Visibility.Visible;
-        MetadataTextPanel.Visibility = Visibility.Collapsed;
-        LyricsPanel.Visibility = Visibility.Collapsed;
-    }
-
-    private void RestoreLookupContent()
-    {
-        if (_lyricsMode && _lyrics is not null)
-        {
-            UpdateLyrics(_lyrics, _lastLyricsPosition);
-            return;
-        }
-
-        LyricsPanel.Visibility = Visibility.Collapsed;
-        MetadataTextPanel.Visibility = Visibility.Visible;
-        CopyButton.IsEnabled = false;
-        TranslationButton.IsEnabled =
-            _lyrics is { TranslationLines.Count: > 0 };
-    }
-
-    /// <summary>
-    /// Hovering the widget opens the drawer; during a lookup that drawer shows
-    /// the full entry instead of the playback controls, so the detail never
-    /// fights the drawer for the same space.
-    /// </summary>
-    private void UpdateLookupDetailVisibility()
-    {
-        var show = _lookupActive && _hoverControlsMode;
-        LookupDetailPanel.Visibility = show
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        DrawerLayout.Visibility = show
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-    }
-
-    private string LookupCopyText()
-    {
-        if (string.IsNullOrWhiteSpace(_lookupFull))
-            return _lookupQuery;
-        return _lookupQuery + Environment.NewLine + _lookupFull;
-    }
-
-    private void OnRootMouseEnter(
-        object sender, System.Windows.Input.MouseEventArgs e)
-    {
-        if (_lookupActive)
-            _lookupTimer.Stop();
-    }
-
-    private void OnRootMouseLeave(
-        object sender, System.Windows.Input.MouseEventArgs e)
-    {
-        if (!_lookupActive)
-            return;
-
-        _lookupTimer.Stop();
-        _lookupTimer.Start();
-    }
-
     private void OnStashDragEnter(object sender, DragEventArgs e)
     {
         if (!_stashMode)
@@ -2002,8 +1818,6 @@ public partial class MusicOverlayWindow : Window
     private const int CmdPlayerBase = 701;
     private const int CmdStashMode = 810;
     private const int CmdStashClear = 811;
-    private const int CmdLookupMode = 820;
-    private const int CmdLookupHotkeyBase = 830;
     private const int CmdExit = 501;
     private const int CmdAlignLeft = 600;
     private const int CmdAlignRight = 601;
@@ -2073,18 +1887,6 @@ public partial class MusicOverlayWindow : Window
         stash.AddItem("Stash mode", CmdStashMode, _stashMode);
         stash.AddItem($"Clear stash ({_stash.Count})", CmdStashClear,
             isEnabled: _stash.Count > 0);
-
-        var lookup = menu.AddSubmenu("Lookup");
-        lookup.AddItem("Lookup mode", CmdLookupMode, _lookupMode);
-        lookup.AddSeparator();
-        for (var i = 0; i < LookupHotkeyInfo.Options.Count; i++)
-        {
-            var option = LookupHotkeyInfo.Options[i];
-            lookup.AddItem(
-                LookupHotkeyInfo.Label(option),
-                CmdLookupHotkeyBase + i,
-                _lookupHotkey == option);
-        }
 
         var source = menu.AddSubmenu("Lyric source");
         source.AddItem(LockText(), CmdLyricsLock, _lyricsLocked, _lyricsSource is not null);
@@ -2293,21 +2095,6 @@ public partial class MusicOverlayWindow : Window
                 break;
             case CmdStashClear:
                 _stash.Clear();
-                break;
-            case CmdLookupMode:
-                ToggleLookupMode();
-                break;
-            case >= CmdLookupHotkeyBase and < CmdLookupHotkeyBase + 10:
-                var lookupIndex = command - CmdLookupHotkeyBase;
-                if (lookupIndex < LookupHotkeyInfo.Options.Count)
-                {
-                    var lookupHotkey = LookupHotkeyInfo.Options[lookupIndex];
-                    if (_lookupHotkey != lookupHotkey)
-                    {
-                        _lookupHotkey = lookupHotkey;
-                        LookupHotkeyChanged?.Invoke(this, lookupHotkey);
-                    }
-                }
                 break;
             case CmdHideWhenIdle:
                 _hideWhenIdle = !_hideWhenIdle;
