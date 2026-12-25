@@ -9,7 +9,12 @@ internal enum StashItemKind
 {
     File,
     Image,
-    Text
+    Text,
+    /// <summary>
+    /// A folder that was copied into the stash as a whole. It comes back out
+    /// as a folder, so a dropped folder keeps its shape.
+    /// </summary>
+    Folder
 }
 
 /// <summary>
@@ -131,7 +136,38 @@ internal sealed class StashService
 
                 if (Directory.Exists(path))
                 {
-                    StashDiagnostics.WriteError($"folders are not stashed: {path}");
+                    var folderName = Path.GetFileName(
+                        path.TrimEnd(
+                            Path.DirectorySeparatorChar,
+                            Path.AltDirectorySeparatorChar));
+                    if (string.IsNullOrWhiteSpace(folderName))
+                        continue;
+
+                    var size = MeasureFolder(path);
+                    if (size is null)
+                    {
+                        StashDiagnostics.WriteError(
+                            $"folder too large: {path}");
+                        continue;
+                    }
+
+                    var folderId = Guid.NewGuid().ToString("N");
+                    var folderItem = new StashItem
+                    {
+                        Id = folderId,
+                        Kind = StashItemKind.Folder,
+                        Name = folderName,
+                        SizeBytes = size.Value,
+                        AddedAt = DateTimeOffset.Now,
+                        IsPending = true
+                    };
+                    _items.Insert(0, folderItem);
+                    jobs.Add(new CopyJob(
+                        folderItem,
+                        null,
+                        path,
+                        Path.Combine(Root, folderId, folderName),
+                        Path.Combine(Root, folderId)));
                     continue;
                 }
 
@@ -183,6 +219,7 @@ internal sealed class StashService
                 jobs.Add(new CopyJob(
                     item,
                     source,
+                    path,
                     Path.Combine(Root, id, name),
                     Path.Combine(Root, id)));
             }
@@ -201,44 +238,54 @@ internal sealed class StashService
         var completed = false;
         foreach (var job in jobs)
         {
-            using (job.Source)
+            try
             {
-                try
+                long length;
+                if (job.Source is { } source)
+                {
+                    using (source)
+                    {
+                        Directory.CreateDirectory(job.Folder);
+                        using (var destination = File.Create(job.Destination))
+                            source.CopyTo(destination);
+                    }
+
+                    length = new FileInfo(job.Destination).Length;
+                }
+                else
                 {
                     Directory.CreateDirectory(job.Folder);
-                    using (var destination = File.Create(job.Destination))
-                        job.Source.CopyTo(destination);
+                    length = CopyFolder(job.SourcePath, job.Destination);
+                }
 
-                    var length = new FileInfo(job.Destination).Length;
-                    lock (_gate)
+                lock (_gate)
+                {
+                    if (_items.Contains(job.Item))
                     {
-                        if (_items.Contains(job.Item))
-                        {
-                            job.Item.RelativePath =
-                                Path.Combine(job.Item.Id, job.Item.Name);
-                            job.Item.SizeBytes = length;
-                            job.Item.IsPending = false;
-                            completed = true;
-                            StashDiagnostics.Write(
-                                $"stored {job.Item.Kind} " +
-                                $"'{job.Item.Name}' ({length} bytes)");
-                        }
-                        else
-                        {
-                            // Cleared while the copy was running.
-                            TryDeleteFolder(job.Folder);
-                        }
+                        job.Item.RelativePath =
+                            Path.Combine(job.Item.Id, job.Item.Name);
+                        job.Item.SizeBytes = length;
+                        job.Item.IsPending = false;
+                        completed = true;
+                        StashDiagnostics.Write(
+                            $"stored {job.Item.Kind} " +
+                            $"'{job.Item.Name}' ({length} bytes)");
+                    }
+                    else
+                    {
+                        // Cleared while the copy was running.
+                        TryDeleteFolder(job.Folder);
                     }
                 }
-                catch (Exception ex)
-                {
-                    StashDiagnostics.WriteError(
-                        $"copy failed: {job.Item.Name}: " +
-                        $"{ex.GetType().Name}: {ex.Message}");
-                    lock (_gate)
-                        _items.Remove(job.Item);
-                    TryDeleteFolder(job.Folder);
-                }
+            }
+            catch (Exception ex)
+            {
+                StashDiagnostics.WriteError(
+                    $"copy failed: {job.Item.Name}: " +
+                    $"{ex.GetType().Name}: {ex.Message}");
+                lock (_gate)
+                    _items.Remove(job.Item);
+                TryDeleteFolder(job.Folder);
             }
         }
 
@@ -251,9 +298,156 @@ internal sealed class StashService
         ItemsChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// The size of a folder, or null when it is too big for the stash.
+    /// Junctions are not followed, so a link cannot send the walk in circles.
+    /// </summary>
+    private static long? MeasureFolder(string path)
+    {
+        long total = 0;
+        var stack = new Stack<string>();
+        stack.Push(path);
+        while (stack.Count > 0)
+        {
+            var folder = stack.Pop();
+            string[] files;
+            string[] subfolders;
+            try
+            {
+                files = Directory.GetFiles(LongPath(folder));
+                subfolders = Directory.GetDirectories(LongPath(folder));
+            }
+            catch (Exception ex)
+            {
+                StashDiagnostics.WriteError(
+                    $"folder read failed: {folder}: " +
+                    $"{ex.GetType().Name}: {ex.Message}");
+                continue;
+            }
+
+            foreach (var file in files)
+            {
+                try
+                {
+                    total += new FileInfo(LongPath(file)).Length;
+                }
+                catch (Exception)
+                {
+                    // A file that vanished while the folder was read.
+                }
+
+                if (total > MaxFileBytes)
+                    return null;
+            }
+
+            foreach (var subfolder in subfolders)
+            {
+                if (IsReparsePoint(subfolder))
+                    continue;
+
+                stack.Push(subfolder);
+            }
+        }
+
+        return total;
+    }
+
+    /// <summary>
+    /// Copies a folder into the stash and returns the size of the copy. The
+    /// walk skips junctions and uses the long path form, so a deep tree does
+    /// not run into the 260 character limit of the normal path syntax.
+    /// </summary>
+    private static long CopyFolder(string source, string destination)
+    {
+        long total = 0;
+        Directory.CreateDirectory(LongPath(destination));
+        var stack = new Stack<(string From, string To)>();
+        stack.Push((source, destination));
+        while (stack.Count > 0)
+        {
+            var (from, to) = stack.Pop();
+            string[] files;
+            string[] subfolders;
+            try
+            {
+                files = Directory.GetFiles(LongPath(from));
+                subfolders = Directory.GetDirectories(LongPath(from));
+            }
+            catch (Exception ex)
+            {
+                StashDiagnostics.WriteError(
+                    $"folder read failed: {from}: " +
+                    $"{ex.GetType().Name}: {ex.Message}");
+                continue;
+            }
+
+            Directory.CreateDirectory(LongPath(to));
+            foreach (var file in files)
+            {
+                var target = Path.Combine(to, Path.GetFileName(file));
+                try
+                {
+                    File.Copy(LongPath(file), LongPath(target), overwrite: true);
+                    total += new FileInfo(file).Length;
+                }
+                catch (Exception ex)
+                {
+                    StashDiagnostics.WriteError(
+                        $"copy failed: {file}: " +
+                        $"{ex.GetType().Name}: {ex.Message}");
+                }
+            }
+
+            foreach (var subfolder in subfolders)
+            {
+                if (IsReparsePoint(subfolder))
+                    continue;
+
+                stack.Push((
+                    subfolder,
+                    Path.Combine(to, Path.GetFileName(subfolder))));
+            }
+        }
+
+        return total;
+    }
+
+    /// <summary>
+    /// True for a junction or a symlink. Those are not followed, so a link
+    /// cannot send the walk in circles.
+    /// </summary>
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) &
+                FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The long path form of a path, so a deep folder tree does not hit the
+    /// 260 character limit of the normal path syntax.
+    /// </summary>
+    private static string LongPath(string path)
+    {
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return path;
+
+        if (path.StartsWith(@"\\", StringComparison.Ordinal))
+            return @"\\?\UNC\" + path[2..];
+
+        return @"\\?\" + path;
+    }
+
     private sealed record CopyJob(
         StashItem Item,
-        FileStream Source,
+        FileStream? Source,
+        string SourcePath,
         string Destination,
         string Folder);
 
@@ -502,8 +696,18 @@ internal sealed class StashService
                 if (item.Kind != StashItemKind.Text)
                 {
                     var path = GetAbsolutePath(item);
-                    if (path is null || !File.Exists(path))
+                    if (path is null)
                         continue;
+
+                    if (item.Kind == StashItemKind.Folder)
+                    {
+                        if (!Directory.Exists(path))
+                            continue;
+                    }
+                    else if (!File.Exists(path))
+                    {
+                        continue;
+                    }
                 }
 
                 _items.Add(item);

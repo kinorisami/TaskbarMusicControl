@@ -1254,6 +1254,12 @@ public partial class MusicOverlayWindow : Window
         {
             content = CreateChipText("Aa", 11, bold: true);
         }
+        else if (item.Kind == StashItemKind.Folder)
+        {
+            var folder = CreateChipText("\uD83D\uDCC1", 12);
+            folder.FontFamily = new FontFamily("Segoe UI Symbol");
+            content = folder;
+        }
         else
         {
             content = CreateChipText(
@@ -1432,7 +1438,8 @@ public partial class MusicOverlayWindow : Window
             return new DataObject(DataFormats.UnicodeText, item.Text ?? "");
 
         var path = _stash.GetAbsolutePath(item);
-        if (path is null || !File.Exists(path))
+        if (path is null ||
+            (!File.Exists(path) && !Directory.Exists(path)))
         {
             StashDiagnostics.WriteError(
                 $"missing stash file for '{item.Name}'");
@@ -1458,7 +1465,8 @@ public partial class MusicOverlayWindow : Window
                     break;
                 default:
                     var path = _stash.GetAbsolutePath(item);
-                    if (path is not null && File.Exists(path))
+                    if (path is not null &&
+                        (File.Exists(path) || Directory.Exists(path)))
                     {
                         Clipboard.SetFileDropList(
                             new StringCollection { path });
