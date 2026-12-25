@@ -64,8 +64,8 @@ Download a release package from the Releases page, extract it and run `TaskbarMu
 
 | Package | Notes |
 |---|---|
-| `TaskbarMusicControls-v1.0.3-win-x64-standalone` | **Recommended.** The runtime is bundled, so the target machine needs nothing installed. |
-| `TaskbarMusicControls-v1.0.3-win-x64-net10` | Smaller, but the target machine needs the .NET 10 Desktop Runtime preinstalled. |
+| `TaskbarMusicControls-v1.0.4-win-x64-standalone` | **Recommended.** The runtime is bundled, so the target machine needs nothing installed. |
+| `TaskbarMusicControls-v1.0.4-win-x64-net10` | Smaller, but the target machine needs the .NET 10 Desktop Runtime preinstalled. |
 
 - Only one instance may run at a time; a second launch is refused.
 - To start automatically at login, right-click the widget (or the tray icon) → `Start with Windows`.
@@ -249,7 +249,7 @@ dotnet publish .\TaskbarMusicControls\TaskbarMusicControls.csproj -c Release -r 
   --self-contained true -p:PublishSingleFile=true `
   -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
   -p:DebugType=None -p:DebugSymbols=false `
-  -o .\TaskbarMusicControls-v1.0.3-win-x64-standalone
+  -o .\TaskbarMusicControls-v1.0.4-win-x64-standalone
 ```
 
 Create a single-file publish folder that depends on an installed .NET Desktop Runtime:
@@ -258,13 +258,13 @@ Create a single-file publish folder that depends on an installed .NET Desktop Ru
 dotnet publish .\TaskbarMusicControls\TaskbarMusicControls.csproj -c Release -r win-x64 `
   --no-self-contained -p:PublishSingleFile=true `
   -p:DebugType=None -p:DebugSymbols=false `
-  -o .\TaskbarMusicControls-v1.0.3-win-x64-net10
+  -o .\TaskbarMusicControls-v1.0.4-win-x64-net10
 ```
 
 Both publish folders are created in the project root:
 
-- `TaskbarMusicControls-v1.0.3-win-x64-standalone`: **self-contained**, the runtime is bundled and the target machine needs nothing installed — use this one to distribute to users.
-- `TaskbarMusicControls-v1.0.3-win-x64-net10`: **requires the .NET 10 Desktop Runtime**, smaller, but shows a "download a runtime" prompt on machines that do not have it.
+- `TaskbarMusicControls-v1.0.4-win-x64-standalone`: **self-contained**, the runtime is bundled and the target machine needs nothing installed — use this one to distribute to users.
+- `TaskbarMusicControls-v1.0.4-win-x64-net10`: **requires the .NET 10 Desktop Runtime**, smaller, but shows a "download a runtime" prompt on machines that do not have it.
 
 ## Credits and dependencies
 
