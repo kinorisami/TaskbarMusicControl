@@ -113,6 +113,20 @@ public partial class MusicOverlayWindow : Window
     private bool _stashMode;
     private bool _stashDragActive;
     private bool _stashDragOut;
+    /// <summary>
+    /// The mouse button was down during this drag. A drag that never presses
+    /// it - a touch drag, for instance - must not be taken for a finished one.
+    /// </summary>
+    private bool _stashDragButtonSeen;
+    /// <summary>
+    /// Watches the pointer while a drag hovers the widget. WPF raises no
+    /// DragLeave at all when the drag ends over an element that is not a drop
+    /// target, and the drop hint would then survive the drag.
+    /// </summary>
+    private readonly DispatcherTimer _stashDragWatchTimer = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(120)
+    };
     private readonly StashService _stash = new();
     private StashItem? _stashPressItem;
     private Border? _stashPressChip;
@@ -232,6 +246,7 @@ public partial class MusicOverlayWindow : Window
         Closed += OnWindowClosed;
         _drawerHideTimer.Tick += OnDrawerHideTimerTick;
         _stashDeleteRevealTimer.Tick += OnStashDeleteRevealTick;
+        _stashDragWatchTimer.Tick += OnStashDragWatchTick;
         _progressTimer.Tick += (_, _) => RenderProgress();
         _copyFeedbackTimer.Tick += (_, _) =>
         {
@@ -1070,6 +1085,7 @@ public partial class MusicOverlayWindow : Window
         if (!enabled)
         {
             _stashDragActive = false;
+            _stashDragWatchTimer.Stop();
             StashDropOverlay.Visibility = Visibility.Collapsed;
             ClearShelfHover();
         }
@@ -1581,6 +1597,8 @@ public partial class MusicOverlayWindow : Window
             $"bitmap={HasBitmap(e.Data)} virtual={HasVirtualFiles(e.Data)}");
 
         _stashDragActive = true;
+        _stashDragButtonSeen = false;
+        _stashDragWatchTimer.Start();
         _drawerHideTimer.Stop();
         if (_hoverControlsMode)
         {
@@ -1614,25 +1632,27 @@ public partial class MusicOverlayWindow : Window
     }
 
     /// <summary>
-    /// The OLE target is the window, but WPF raises DragLeave/DragEnter again
-    /// whenever the hit element changes inside it. Only a leave that crosses
-    /// the window edge really ends the drop.
+    /// WPF raises DragLeave for two very different reasons. The hit element
+    /// inside the widget changed - a DragEnter follows right after - or the
+    /// drag itself ended: the pointer left the widget, the mouse was
+    /// released somewhere else, or the drag was cancelled. The leave that
+    /// ends the drag carries the point (0,0): WPF raises it that way in
+    /// OleDropTarget.OleDragLeave. The old check read that point as "still
+    /// inside the widget" and never hid the drop hint, so a drag that ended
+    /// outside the widget left the hint on screen for good.
     /// </summary>
     private void OnStashDragLeave(object sender, DragEventArgs e)
     {
         if (_stashDragOut || !_stashDragActive)
             return;
 
-        var position = e.GetPosition(this);
-        if (position.X >= -2 && position.Y >= -2 &&
-            position.X <= ActualWidth + 2 &&
-            position.Y <= ActualHeight + 2)
+        // The event carries the position of the drop, not of the pointer, so
+        // the pointer decides whether the drag still hovers the widget.
+        if (IsPointerOverWidget() && !IsEndOfDragSession(e))
             return;
 
-        EndStashDrag();
-        if (!ContentArea.IsMouseOver && !ControlsReveal.IsMouseOver &&
-            !IsContextMenuOpen)
-            _drawerHideTimer.Start();
+        StashDiagnostics.Write("drag left the widget");
+        FinishStashDrag();
     }
 
     private void OnStashDrop(object sender, DragEventArgs e)
@@ -1704,9 +1724,107 @@ public partial class MusicOverlayWindow : Window
     private void EndStashDrag()
     {
         _stashDragActive = false;
+        _stashDragButtonSeen = false;
+        _stashDragWatchTimer.Stop();
         StashDropOverlay.Visibility = Visibility.Collapsed;
         UpdateDrawerContent();
     }
+
+    /// <summary>
+    /// Hides the drop hint and lets the drawer close again.
+    /// </summary>
+    private void FinishStashDrag()
+    {
+        EndStashDrag();
+        if (!ContentArea.IsMouseOver && !ControlsReveal.IsMouseOver &&
+            !IsContextMenuOpen)
+            _drawerHideTimer.Start();
+    }
+
+    /// <summary>
+    /// True while the pointer is over the widget window. The window is the
+    /// OLE drop target, so the pointer position is what tells whether a drag
+    /// still hovers the widget.
+    /// </summary>
+    private bool IsPointerOverWidget()
+    {
+        if (_nativeHandle == 0)
+            return true;
+
+        if (!NativeMethods.GetCursorPos(out var cursor))
+            return true;
+
+        if (!NativeMethods.GetWindowRect(_nativeHandle, out var rect))
+            return true;
+
+        const int tolerance = 2;
+        return cursor.X >= rect.Left - tolerance &&
+               cursor.Y >= rect.Top - tolerance &&
+               cursor.X <= rect.Right + tolerance &&
+               cursor.Y <= rect.Bottom + tolerance;
+    }
+
+    /// <summary>
+    /// True when the leave ends the drag session instead of only changing the
+    /// hit element inside the widget. WPF raises that leave with the point
+    /// (0,0) and without any key state, while the leave of a changed hit
+    /// element carries the cursor position and the state of the mouse button.
+    /// </summary>
+    private static bool IsEndOfDragSession(DragEventArgs e)
+    {
+        if (e.KeyStates != DragDropKeyStates.None)
+            return false;
+
+        if (e.OriginalSource is not UIElement origin)
+            return false;
+
+        var point = e.GetPosition(origin);
+        return point.X <= 0.01 && point.Y <= 0.01;
+    }
+
+    /// <summary>
+    /// The drop hint may only stay while the pointer hovers the widget. WPF
+    /// raises no DragLeave when the drag ends over an element that is not a
+    /// drop target - the artwork, the text, the transport buttons - and the
+    /// hint would then survive the drag.
+    /// </summary>
+    private void OnStashDragWatchTick(object? sender, EventArgs e)
+    {
+        if (!_stashDragActive || _stashDragOut)
+        {
+            _stashDragWatchTimer.Stop();
+            return;
+        }
+
+        // The mouse button is held down for as long as the drag lasts, so it
+        // tells a finished drag from a running one. The drag of another
+        // application sends no mouse messages here, hence the key state.
+        if (IsLeftMouseButtonDown())
+        {
+            _stashDragButtonSeen = true;
+        }
+        else if (_stashDragButtonSeen)
+        {
+            // The mouse was released and no drop arrived: the drag ended over
+            // an element that does not accept drops.
+            StashDiagnostics.Write("drag released without a drop");
+            FinishStashDrag();
+            return;
+        }
+
+        if (IsPointerOverWidget())
+            return;
+
+        StashDiagnostics.Write("drag ended outside the widget");
+        FinishStashDrag();
+    }
+
+    /// <summary>
+    /// True while the left mouse button is held down.
+    /// </summary>
+    private static bool IsLeftMouseButtonDown() =>
+        (NativeMethods.GetAsyncKeyState(NativeMethods.VirtualKeyLeftButton) &
+         0x8000) != 0;
 
     private void UpdateStashDropEffect(DragEventArgs e)
     {

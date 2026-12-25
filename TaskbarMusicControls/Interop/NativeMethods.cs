@@ -79,6 +79,36 @@ public static class NativeMethods
         IntPtr hwnd,
         out WindowRect rect);
 
+    /// <summary>A point in screen pixels.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    /// <summary>
+    /// The current mouse position in screen pixels. The drag events carry the
+    /// position of the drop, not of the pointer, so this is the only way to
+    /// tell where the pointer is while a drag hovers the widget.
+    /// </summary>
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetCursorPos(
+        out NativePoint point);
+
+    /// <summary>The virtual key code of the left mouse button.</summary>
+    public const int VirtualKeyLeftButton = 0x01;
+
+    /// <summary>
+    /// The state of a virtual key. The high bit tells whether the key is
+    /// down right now, which is the only way to follow a drag that another
+    /// application started: its mouse messages never reach this process.
+    /// </summary>
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(
+        int virtualKey);
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsIconic(
