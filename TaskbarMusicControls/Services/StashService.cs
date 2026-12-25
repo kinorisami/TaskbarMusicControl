@@ -121,9 +121,14 @@ internal sealed class StashService
     /// while the copy runs in the background; the placeholder chips appear
     /// immediately. Pending items are never written to the index.
     /// </summary>
-    public void QueueFiles(IReadOnlyList<string> paths)
+    /// <returns>
+    /// The reason for every item that was refused. A refused drop is silent
+    /// otherwise, and a drop that does nothing looks like a broken widget.
+    /// </returns>
+    public IReadOnlyList<string> QueueFiles(IReadOnlyList<string> paths)
     {
         var jobs = new List<CopyJob>();
+        var refused = new List<string>();
         lock (_gate)
         {
             foreach (var path in paths)
@@ -131,6 +136,7 @@ internal sealed class StashService
                 if (_items.Count >= MaxItems)
                 {
                     StashDiagnostics.WriteError($"stash is full ({MaxItems} items)");
+                    refused.Add("The stash is full");
                     break;
                 }
 
@@ -148,6 +154,7 @@ internal sealed class StashService
                     {
                         StashDiagnostics.WriteError(
                             $"folder too large: {path}");
+                        refused.Add("That folder is too large to stash");
                         continue;
                     }
 
@@ -174,6 +181,7 @@ internal sealed class StashService
                 if (!File.Exists(path))
                 {
                     StashDiagnostics.WriteError($"missing file: {path}");
+                    refused.Add("That file is gone");
                     continue;
                 }
 
@@ -182,6 +190,7 @@ internal sealed class StashService
                 {
                     StashDiagnostics.WriteError(
                         $"file too large ({info.Length} bytes): {path}");
+                    refused.Add("That file is too large to stash");
                     continue;
                 }
 
@@ -226,11 +235,12 @@ internal sealed class StashService
         }
 
         if (jobs.Count == 0)
-            return;
+            return refused;
 
         StashDiagnostics.Write($"queued {jobs.Count} file copies");
         ItemsChanged?.Invoke(this, EventArgs.Empty);
         _ = Task.Run(() => CopyFiles(jobs));
+        return refused;
     }
 
     private void CopyFiles(IReadOnlyList<CopyJob> jobs)

@@ -93,6 +93,8 @@ public partial class MusicOverlayWindow : Window
 
     private static readonly Brush AccentBrush = CreateFrozenBrush(0xFF, 0x16, 0x7C, 0x69);
     private static readonly Brush InactiveBrush = CreateFrozenBrush(0xFF, 0x30, 0x34, 0x3A);
+    /// <summary>The text of the drop hint. The XAML starts with the same.</summary>
+    private const string DropHintText = "Drop to stash";
     private const string CopyGlyph = "\uE8C8";
     private const string CopiedGlyph = "\uE73E";
 
@@ -126,6 +128,14 @@ public partial class MusicOverlayWindow : Window
     private readonly DispatcherTimer _stashDragWatchTimer = new()
     {
         Interval = TimeSpan.FromMilliseconds(120)
+    };
+    /// <summary>
+    /// How long a refusal stays on screen. The drop hint is the element the
+    /// user is looking at, so the reason for a refused drop goes there.
+    /// </summary>
+    private readonly DispatcherTimer _stashNoticeTimer = new()
+    {
+        Interval = TimeSpan.FromSeconds(4)
     };
     private readonly StashService _stash = new();
     private StashItem? _stashPressItem;
@@ -247,6 +257,7 @@ public partial class MusicOverlayWindow : Window
         _drawerHideTimer.Tick += OnDrawerHideTimerTick;
         _stashDeleteRevealTimer.Tick += OnStashDeleteRevealTick;
         _stashDragWatchTimer.Tick += OnStashDragWatchTick;
+        _stashNoticeTimer.Tick += OnStashNoticeTick;
         _progressTimer.Tick += (_, _) => RenderProgress();
         _copyFeedbackTimer.Tick += (_, _) =>
         {
@@ -1696,7 +1707,9 @@ public partial class MusicOverlayWindow : Window
                 files.Length > 0)
             {
                 StashDiagnostics.Write($"drop files count={files.Length}");
-                _stash.QueueFiles(files);
+                var refused = _stash.QueueFiles(files);
+                if (refused.Count > 0)
+                    ShowStashNotice(refused[0]);
             }
             else if (HasText(e.Data))
             {
@@ -1727,6 +1740,26 @@ public partial class MusicOverlayWindow : Window
 
         UpdateDrawerContent();
         e.Handled = true;
+    }
+
+    /// <summary>
+    /// Says that a drop did not make it into the stash. Without this the drop
+    /// is silent, and a silent drop looks like a widget that is broken.
+    /// </summary>
+    private void ShowStashNotice(string message)
+    {
+        StashDiagnostics.Write($"stash refused the drop: {message}");
+        StashDropText.Text = message;
+        StashDropOverlay.Visibility = Visibility.Visible;
+        _stashNoticeTimer.Stop();
+        _stashNoticeTimer.Start();
+    }
+
+    private void OnStashNoticeTick(object? sender, EventArgs e)
+    {
+        _stashNoticeTimer.Stop();
+        StashDropText.Text = DropHintText;
+        StashDropOverlay.Visibility = Visibility.Collapsed;
     }
 
     private void EndStashDrag()

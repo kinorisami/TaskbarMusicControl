@@ -479,7 +479,8 @@
                     Margin="1"
                     IsHitTestVisible="False"
                     Visibility="Collapsed">
-                <TextBlock Text="Drop to stash"
+                <TextBlock x:Name="StashDropText"
+                           Text="Drop to stash"
                            Foreground="{DynamicResource TextPrimary}"
                            FontSize="12"
                            FontWeight="SemiBold"
