@@ -112,12 +112,13 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           body: |
-            | 鍖?/ Package | 璇存槑 |
+            | 包 / Package | 说明 |
             |---|---|
-            | `TaskbarMusicControls-v${{ steps.meta.outputs.version }}-win-x64-standalone.zip` | **鎺ㄨ崘銆?* 杩愯鏃跺凡鎵撳寘锛岀洰鏍囨満鍣ㄦ棤闇€瀹夎 .NET銆?|
-            | `TaskbarMusicControls-v${{ steps.meta.outputs.version }}-win-x64-net10.zip` | 浣撶Н鏇村皬锛屼絾鐩爣鏈哄櫒闇€瑕侀瑁?.NET 10 妗岄潰杩愯鏃躲€?|
+            | `TaskbarMusicControls-v${{ steps.meta.outputs.version }}-win-x64-standalone.zip` | **推荐。** 运行时已打包，目标机器无需安装 .NET。 |
+            | `TaskbarMusicControls-v${{ steps.meta.outputs.version }}-win-x64-net10.zip` | 体积更小，但目标机器需要预装 .NET 10 桌面运行时。 |
 
-            瑙ｅ帇鍚庣洿鎺ヨ繍琛?`TaskbarMusicControls.exe`锛屾棤闇€瀹夎銆?
+            解压后直接运行 `TaskbarMusicControls.exe`，无需安装。
+
             Extract the archive and run `TaskbarMusicControls.exe` - no installation needed.
           files: |
             out/*.zip
