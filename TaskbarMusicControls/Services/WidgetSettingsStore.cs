@@ -20,14 +20,18 @@ internal sealed record WidgetSettings(
     WidgetBlock Block,
     WidgetAlignment Alignment,
     bool TaskbarCentered,
-    bool StashMode)
+    bool StashMode,
+    bool FocusMode,
+    List<string> FocusGoals,
+    int FocusGoalIndex)
 {
     public static WidgetSettings Default { get; } = new(
         WidgetDisplayMode.Full, "", LyricsSourceSettings.Default,
         LyricsMode: false, ShowTranslation: true, StartWithWindows: false,
         HideWhenIdle: false, ManualHidden: false, PauseHideSeconds: 0,
         PlayerId: "", Block: WidgetBlock.Right, Alignment: WidgetAlignment.Right,
-        TaskbarCentered: false, StashMode: false);
+        TaskbarCentered: false, StashMode: false, FocusMode: false,
+        FocusGoals: [], FocusGoalIndex: 0);
 }
 
 /// <summary>
@@ -88,7 +92,37 @@ internal static class WidgetSettingsStore
                 entry.Block is null ||
                 entry.Alignment is null ||
                 entry.TaskbarCentered is null ||
-                entry.StashMode is null;
+                entry.StashMode is null ||
+                entry.FocusMode is null ||
+                entry.FocusGoals is null ||
+                entry.FocusGoalIndex is null;
+
+            var savedGoalIndex = entry.FocusGoalIndex ?? 0;
+            var goals = new List<string>();
+            var goalIndex = 0;
+            var selectedGoalFound = false;
+            if (entry.FocusGoals is { } storedGoals)
+            {
+                for (var index = 0; index < storedGoals.Count; index++)
+                {
+                    var goal = storedGoals[index];
+                    if (string.IsNullOrWhiteSpace(goal))
+                        continue;
+
+                    if (index == savedGoalIndex)
+                    {
+                        goalIndex = goals.Count;
+                        selectedGoalFound = true;
+                    }
+
+                    goals.Add(goal.Trim());
+                }
+            }
+
+            if (goals.Count == 0)
+                goalIndex = 0;
+            else if (!selectedGoalFound)
+                goalIndex = Math.Clamp(savedGoalIndex, 0, goals.Count - 1);
 
             return new WidgetSettings(
                 displayMode,
@@ -110,7 +144,10 @@ internal static class WidgetSettingsStore
                     ? alignment
                     : WidgetAlignment.Right,
                 entry.TaskbarCentered ?? false,
-                entry.StashMode ?? false);
+                entry.StashMode ?? false,
+                entry.FocusMode ?? false,
+                goals,
+                goalIndex);
         }
         catch (Exception)
         {
@@ -155,7 +192,10 @@ internal static class WidgetSettingsStore
                         Block = settings.Block,
                         Alignment = settings.Alignment,
                         TaskbarCentered = settings.TaskbarCentered,
-                        StashMode = settings.StashMode
+                        StashMode = settings.StashMode,
+                        FocusMode = settings.FocusMode,
+                        FocusGoals = settings.FocusGoals,
+                        FocusGoalIndex = settings.FocusGoalIndex
                     }, Options);
                 }
 
@@ -195,5 +235,8 @@ internal static class WidgetSettingsStore
         public WidgetAlignment? Alignment { get; set; }
         public bool? TaskbarCentered { get; set; }
         public bool? StashMode { get; set; }
+        public bool? FocusMode { get; set; }
+        public List<string>? FocusGoals { get; set; }
+        public int? FocusGoalIndex { get; set; }
     }
 }

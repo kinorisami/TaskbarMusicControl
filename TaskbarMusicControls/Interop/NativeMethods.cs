@@ -127,4 +127,10 @@ public static class NativeMethods
     public static extern bool SetForegroundWindow(
         IntPtr hwnd
     );
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetFocus(IntPtr hwnd);
 }
