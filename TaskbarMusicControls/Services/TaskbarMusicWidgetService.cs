@@ -93,6 +93,9 @@ internal sealed class TaskbarMusicWidgetService
     private WidgetAlignment _alignment = WidgetAlignment.Right;
     private bool _taskbarCentered;
     private bool _stashMode;
+    private bool _focusMode;
+    private List<string> _focusGoals = [];
+    private int _focusGoalIndex;
     private WidgetDisplayMode _displayMode = WidgetDisplayMode.Full;
     private LyricsSourceSettings _lyricsSourceSettings = LyricsSourceSettings.Default;
     private TimeSpan _lyricsOffset;
@@ -146,6 +149,9 @@ internal sealed class TaskbarMusicWidgetService
         _alignment = settings.Alignment;
         _taskbarCentered = settings.TaskbarCentered;
         _stashMode = settings.StashMode;
+        _focusMode = settings.FocusMode;
+        _focusGoals = settings.FocusGoals;
+        _focusGoalIndex = settings.FocusGoalIndex;
 
         // Only when the file was missing or a key was absent: the defaults of the
         // new keys are written once, not on every start.
@@ -232,6 +238,7 @@ internal sealed class TaskbarMusicWidgetService
         overlay.HideWhenIdleChanged += OnHideWhenIdleChanged;
         overlay.ManualHiddenChanged += OnManualHiddenChanged;
         overlay.StashModeChanged += OnStashModeChanged;
+        overlay.FocusStateChanged += OnFocusStateChanged;
         overlay.PauseHideChanged += OnPauseHideChanged;
         overlay.PlayerSelectedChanged += OnPlayerSelectedChanged;
         overlay.DisplayModeChanged += OnDisplayModeChanged;
@@ -247,6 +254,7 @@ internal sealed class TaskbarMusicWidgetService
         overlay.SetHideWhenIdle(_hideWhenIdle);
         overlay.SetManualHidden(_manualHidden);
         overlay.SetStashMode(_stashMode);
+        overlay.SetFocusState(_focusMode, _focusGoals, _focusGoalIndex);
         overlay.SetPauseHideSeconds(_pauseHideSeconds);
         overlay.SetPlayerOptions(
             _mediaSessionService.Players, _mediaSessionService.ActivePlayerId, _playerId);
@@ -286,7 +294,8 @@ internal sealed class TaskbarMusicWidgetService
         _lyricsMode, _showTranslation, _startWithWindows, _hideWhenIdle,
         _manualHidden, _pauseHideSeconds, _playerId,
         _block, _alignment,
-        _taskbarCentered, _stashMode));
+        _taskbarCentered, _stashMode, _focusMode,
+        [.. _focusGoals], _focusGoalIndex));
 
     private void OnDisplayModeChanged(object? sender, WidgetDisplayMode mode)
     {
@@ -760,6 +769,15 @@ internal sealed class TaskbarMusicWidgetService
     private void OnStashModeChanged(object? sender, bool enabled)
     {
         _stashMode = enabled;
+        SaveSettings();
+    }
+
+    private void OnFocusStateChanged(
+        object? sender, FocusStateChangedEventArgs state)
+    {
+        _focusMode = state.Enabled;
+        _focusGoals = [.. state.Goals];
+        _focusGoalIndex = state.GoalIndex;
         SaveSettings();
     }
 

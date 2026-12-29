@@ -6,4 +6,6 @@ _build-check/
 *.pubxml
 *.ps1
 CLAUDE.md
+AGENTS.md
+out/
 TaskbarMusicControls-v*-win-x64-*/

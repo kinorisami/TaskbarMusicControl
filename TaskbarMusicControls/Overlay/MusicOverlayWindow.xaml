@@ -20,6 +20,12 @@
         <SolidColorBrush x:Key="TextSecondary" Color="#50545A"/>
         <SolidColorBrush x:Key="IconForeground" Color="#30343A"/>
         <SolidColorBrush x:Key="Accent" Color="#167C69"/>
+        <SolidColorBrush x:Key="FocusPopupBackground" Color="#D9C7C8D3"/>
+        <SolidColorBrush x:Key="FocusGoalHoverBackground" Color="#FFC4E8FA"/>
+        <SolidColorBrush x:Key="FocusGoalBackground" Color="#66FFFFFF"/>
+        <SolidColorBrush x:Key="FocusGoalAlternateBackground" Color="#40FFFFFF"/>
+        <SolidColorBrush x:Key="FocusGoalCurrentBackground" Color="#A6FFFFFF"/>
+        <SolidColorBrush x:Key="FocusGoalCurrentBorder" Color="#70FFFFFF"/>
         <SolidColorBrush x:Key="HoverOverlay" Color="#18000000"/>
         <SolidColorBrush x:Key="PressedOverlay" Color="#28000000"/>
         <SolidColorBrush x:Key="PlayOverlay" Color="#22000000"/>
@@ -60,6 +66,42 @@
                                 <Setter TargetName="DeleteSurface"
                                         Property="Background"
                                         Value="{DynamicResource StashChipDeleteHover}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="FocusGoalDeleteButton" TargetType="Button">
+            <Setter Property="Width" Value="26"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="DeleteSurface"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="13">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              IsHitTestVisible="False"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="DeleteSurface"
+                                        Property="Background"
+                                        Value="{DynamicResource HoverOverlay}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="DeleteSurface"
+                                        Property="Background"
+                                        Value="{DynamicResource PressedOverlay}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -276,6 +318,16 @@
                         </Canvas>
                     </StackPanel>
 
+                    <TextBlock x:Name="FocusGoalText"
+                               VerticalAlignment="Center"
+                               HorizontalAlignment="Center"
+                               TextAlignment="Center"
+                               Foreground="{DynamicResource TextPrimary}"
+                               FontWeight="SemiBold"
+                               FontSize="13"
+                               TextTrimming="CharacterEllipsis"
+                               Visibility="Collapsed"/>
+
                     <Grid x:Name="LyricsPanel"
                           Height="38"
                           VerticalAlignment="Center"
@@ -344,6 +396,26 @@
                                         Grid.Column="1"
                                         Orientation="Horizontal"
                                         VerticalAlignment="Center">
+
+                            <Button x:Name="FocusModeButton"
+                                    Style="{StaticResource TransportButton}"
+                                    Width="24"
+                                    Content="&#xE7C1;"
+                                    FontFamily="Segoe Fluent Icons"
+                                    FontSize="12"
+                                    Visibility="Collapsed"
+                                    AutomationProperties.Name="Toggle focus mode"
+                                    Click="OnFocusModeClick"/>
+
+                            <Button x:Name="FocusGoalsButton"
+                                    Style="{StaticResource TransportButton}"
+                                    Width="24"
+                                    Content="&#xE8FD;"
+                                    FontFamily="Segoe Fluent Icons"
+                                    FontSize="12"
+                                    Visibility="Collapsed"
+                                    AutomationProperties.Name="Choose focus goal"
+                                    Click="OnFocusGoalsClick"/>
 
                             <Button x:Name="StashButton"
                                     Style="{StaticResource TransportButton}"

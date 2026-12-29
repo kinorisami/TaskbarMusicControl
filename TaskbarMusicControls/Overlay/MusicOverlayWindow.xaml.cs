@@ -6,7 +6,9 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
@@ -63,6 +65,9 @@ public enum TaskbarPositionResult
     NotAttached
 }
 
+internal sealed record FocusStateChangedEventArgs(
+    bool Enabled, IReadOnlyList<string> Goals, int GoalIndex);
+
 public partial class MusicOverlayWindow : Window
 {
     private const int GwlExStyle = -20;
@@ -113,6 +118,9 @@ public partial class MusicOverlayWindow : Window
     private bool _hoverControlsMode;
     private bool _drawerOpen;
     private bool _stashMode;
+    private bool _focusMode;
+    private readonly List<string> _focusGoals = [];
+    private int _focusGoalIndex;
     private bool _stashDragActive;
     private bool _stashDragOut;
     /// <summary>
@@ -138,6 +146,12 @@ public partial class MusicOverlayWindow : Window
         Interval = TimeSpan.FromSeconds(4)
     };
     private readonly StashService _stash = new();
+    private readonly Popup _focusGoalsPopup;
+    private readonly Border _focusGoalsPopupBorder;
+    private readonly ScrollViewer _focusGoalsPopupScroll;
+    private readonly StackPanel _focusGoalList;
+    private TextBox? _focusGoalEntryBox;
+    private nint _focusEntryRestoreForeground;
     private StashItem? _stashPressItem;
     private Border? _stashPressChip;
     private Point _stashPressPoint;
@@ -212,6 +226,7 @@ public partial class MusicOverlayWindow : Window
     internal event Action<object?, bool>? LyricsLockChanged;
     internal event Action<object?, bool>? TranslationChanged;
     internal event Action<object?, bool>? StashModeChanged;
+    internal event Action<object?, FocusStateChangedEventArgs>? FocusStateChanged;
     internal event Action<object?, bool>? StartupChanged;
     internal event Action<object?, bool>? HideWhenIdleChanged;
     internal event Action<object?, bool>? ManualHiddenChanged;
@@ -251,6 +266,38 @@ public partial class MusicOverlayWindow : Window
     public MusicOverlayWindow()
     {
         InitializeComponent();
+        _focusGoalList = new StackPanel();
+        _focusGoalsPopupScroll = new ScrollViewer
+        {
+            MaxHeight = 360,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = _focusGoalList
+        };
+        _focusGoalsPopupBorder = new Border
+        {
+            Width = Width,
+            Background = (Brush)Resources["FocusPopupBackground"],
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            Language = XmlLanguage.GetLanguage(CultureInfo.CurrentUICulture.IetfLanguageTag),
+            Child = _focusGoalsPopupScroll
+        };
+        _focusGoalsPopup = new Popup
+        {
+            PlacementTarget = ControlsReveal,
+            Placement = PlacementMode.Top,
+            VerticalOffset = 2,
+            StaysOpen = false,
+            Focusable = true,
+            AllowsTransparency = true,
+            PopupAnimation = PopupAnimation.Fade,
+            Child = _focusGoalsPopupBorder
+        };
+        System.Windows.Input.FocusManager.SetIsFocusScope(_focusGoalsPopup, true);
+        _focusGoalsPopup.Opened += (_, _) => _drawerHideTimer.Stop();
+        _focusGoalsPopup.Closed += OnFocusGoalsPopupClosed;
         SourceInitialized += OnSourceInitialized;
         IsVisibleChanged += OnIsVisibleChanged;
         Closed += OnWindowClosed;
@@ -318,6 +365,11 @@ public partial class MusicOverlayWindow : Window
         SetThemeBrush("TextSecondary", light ? 0xFF50545Au : 0xFFA8AEB8u);
         SetThemeBrush("IconForeground", light ? 0xFF30343Au : 0xFFE3E6EAu);
         SetThemeBrush("Accent", light ? 0xFF167C69u : 0xFF4CC2A8u);
+        SetThemeBrush("FocusGoalHoverBackground", light ? 0xFFC4E8FAu : 0xFF3C6078u);
+        SetThemeBrush("FocusGoalBackground", light ? 0x66FFFFFFu : 0x42FFFFFFu);
+        SetThemeBrush("FocusGoalAlternateBackground", light ? 0x40FFFFFFu : 0x28FFFFFFu);
+        SetThemeBrush("FocusGoalCurrentBackground", light ? 0xA6FFFFFFu : 0x66FFFFFFu);
+        SetThemeBrush("FocusGoalCurrentBorder", light ? 0x70FFFFFFu : 0x42FFFFFFu);
         SetThemeBrush("HoverOverlay", light ? 0x18000000u : 0x22FFFFFFu);
         SetThemeBrush("PressedOverlay", light ? 0x28000000u : 0x33FFFFFFu);
         SetThemeBrush("PlayOverlay", light ? 0x22000000u : 0x33FFFFFFu);
@@ -326,6 +378,7 @@ public partial class MusicOverlayWindow : Window
         SetThemeBrush("StashDropBackground", light ? 0x33167C69u : 0x334CC2A8u);
         SetLyricsMode(_lyricsMode);
         UpdateStashButtonVisuals();
+        UpdateFocusButtonVisuals();
     }
 
     private void SetThemeBrush(string key, uint argb)
@@ -466,6 +519,11 @@ public partial class MusicOverlayWindow : Window
         var translation = translationFrame?.Text;
         var hasTranslation = !string.IsNullOrWhiteSpace(translation);
         var hasLine = _lyricsMode && !string.IsNullOrWhiteSpace(original);
+        if (_focusMode)
+        {
+            UpdateFocusContent();
+            return;
+        }
         LyricsPanel.Visibility = hasLine ? Visibility.Visible : Visibility.Collapsed;
         MetadataTextPanel.Visibility = hasLine ? Visibility.Collapsed : Visibility.Visible;
         // Nothing to copy before the first line of the song, and nothing to
@@ -679,6 +737,7 @@ public partial class MusicOverlayWindow : Window
         MetadataPanel.Visibility = Visibility.Visible;
         MetadataColumn.Width = new GridLength(1, GridUnitType.Star);
         ControlsColumn.Width = new GridLength(0);
+        UpdateFocusContent();
         PlaceControlsAsDrawer();
         ScheduleMarqueeRefresh();
     }
@@ -708,6 +767,8 @@ public partial class MusicOverlayWindow : Window
         ShelfScroll.Visibility = Visibility.Collapsed;
         ShelfHoverText.Visibility = Visibility.Collapsed;
         StashButton.Visibility = Visibility.Collapsed;
+        FocusModeButton.Visibility = Visibility.Collapsed;
+        FocusGoalsButton.Visibility = Visibility.Collapsed;
         CopyButton.Visibility = Visibility.Collapsed;
         TranslationButton.Visibility = Visibility.Collapsed;
         MetadataPanel.BeginAnimation(UIElement.OpacityProperty, null);
@@ -737,6 +798,7 @@ public partial class MusicOverlayWindow : Window
         ProgressText.Visibility = Visibility.Visible;
         ProgressHit.Visibility = Visibility.Visible;
         StashButton.Visibility = Visibility.Visible;
+        FocusModeButton.Visibility = Visibility.Visible;
         CopyButton.Visibility = Visibility.Visible;
         TranslationButton.Visibility = Visibility.Visible;
         UpdateTranslationButton();
@@ -753,7 +815,8 @@ public partial class MusicOverlayWindow : Window
     private void ApplyDrawerRestState()
     {
         _drawerOpen = _hoverControlsMode &&
-            (ContentArea.IsMouseOver || ControlsReveal.IsMouseOver || IsContextMenuOpen);
+            (ContentArea.IsMouseOver || ControlsReveal.IsMouseOver || IsContextMenuOpen ||
+             _focusGoalsPopup.IsOpen);
         ControlsReveal.BeginAnimation(FrameworkElement.HeightProperty, null);
         ControlsReveal.BeginAnimation(UIElement.OpacityProperty, null);
         ControlsReveal.Height = _drawerOpen ? DrawerRevealHeight : 0;
@@ -1066,7 +1129,7 @@ public partial class MusicOverlayWindow : Window
     {
         _drawerHideTimer.Stop();
         if (_stashDragActive || ContentArea.IsMouseOver ||
-            ControlsReveal.IsMouseOver || IsContextMenuOpen)
+            ControlsReveal.IsMouseOver || IsContextMenuOpen || _focusGoalsPopup.IsOpen)
             return;
         SetDrawerOpen(false);
     }
@@ -1075,6 +1138,411 @@ public partial class MusicOverlayWindow : Window
 
     private void OnStashClick(object sender, RoutedEventArgs e) =>
         ToggleStashMode();
+
+    private void OnFocusModeClick(object sender, RoutedEventArgs e)
+    {
+        _focusMode = !_focusMode;
+        if (!_focusMode)
+            _focusGoalsPopup.IsOpen = false;
+        UpdateFocusContent();
+        UpdateDrawerContent();
+        UpdateFocusButtonVisuals();
+        RaiseFocusStateChanged();
+    }
+
+    private void OnFocusGoalsClick(object sender, RoutedEventArgs e)
+    {
+        RebuildFocusGoalList();
+        _focusGoalsPopup.IsOpen = !_focusGoalsPopup.IsOpen;
+        if (_focusGoalsPopup.IsOpen)
+        {
+            _focusGoalsPopupBorder.Width = ControlsReveal.ActualWidth;
+            _focusGoalsPopupScroll.MaxHeight = DrawerRevealHeight * 6;
+            _drawerHideTimer.Stop();
+        }
+    }
+
+    private void DeleteFocusGoalAt(int index)
+    {
+        if (index < 0 || index >= _focusGoals.Count)
+            return;
+        _focusGoals.RemoveAt(index);
+        if (_focusGoals.Count == 0)
+            _focusGoalIndex = 0;
+        else if (index < _focusGoalIndex)
+            _focusGoalIndex--;
+        else if (_focusGoalIndex >= _focusGoals.Count)
+            _focusGoalIndex = _focusGoals.Count - 1;
+        UpdateFocusContent();
+        RebuildFocusGoalList();
+        UpdateDrawerContent();
+        RaiseFocusStateChanged();
+    }
+
+    private void SelectFocusGoal(int index)
+    {
+        if (index < 0 || index >= _focusGoals.Count)
+            return;
+        if (index == _focusGoalIndex)
+        {
+            _focusGoalsPopup.IsOpen = false;
+            return;
+        }
+        _focusGoalIndex = index;
+        UpdateFocusContent();
+        RebuildFocusGoalList();
+        UpdateDrawerContent();
+        RaiseFocusStateChanged();
+        _focusGoalsPopup.IsOpen = false;
+    }
+
+    private void RebuildFocusGoalList()
+    {
+        _focusGoalList.Children.Clear();
+        var displayOrder = Enumerable.Range(0, _focusGoals.Count)
+            .OrderBy(index => index == _focusGoalIndex ? 0 : 1)
+            .ThenBy(index => index);
+        var alternateRowIndex = 0;
+        foreach (var index in displayOrder)
+        {
+            var goalIndex = index;
+            var goal = _focusGoals[index];
+            var isCurrentGoal = index == _focusGoalIndex;
+            var rowBackground = isCurrentGoal
+                ? (Brush)Resources["FocusGoalCurrentBackground"]
+                : alternateRowIndex++ % 2 == 0
+                    ? (Brush)Resources["FocusGoalBackground"]
+                    : (Brush)Resources["FocusGoalAlternateBackground"];
+            var rowHeight = Math.Max(36, DrawerRevealHeight * 0.7);
+            var row = new Border
+            {
+                Background = rowBackground,
+                Margin = new Thickness(0),
+                Padding = new Thickness(0),
+                Height = rowHeight,
+                BorderBrush = isCurrentGoal
+                    ? (Brush)Resources["FocusGoalCurrentBorder"]
+                    : Brushes.Transparent,
+                BorderThickness = isCurrentGoal ? new Thickness(1) : new Thickness(0)
+            };
+            row.MouseEnter += (_, _) =>
+                row.Background = (Brush)Resources["FocusGoalHoverBackground"];
+            row.MouseLeave += (_, _) => row.Background = rowBackground;
+            var rowLayout = new Grid();
+            rowLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+            rowLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
+
+            if (isCurrentGoal)
+            {
+                var pin = new TextBlock
+                {
+                    Text = "\uE718",
+                    FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                    Foreground = (Brush)Resources["Accent"],
+                    FontSize = 13,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "Current focus goal"
+                };
+                Grid.SetColumn(pin, 0);
+                rowLayout.Children.Add(pin);
+            }
+
+            var choose = new Button
+            {
+                Content = new TextBlock
+                {
+                    Text = goal,
+                    FontFamily = new FontFamily("Microsoft YaHei UI"),
+                    Language = XmlLanguage.GetLanguage(CultureInfo.CurrentUICulture.IetfLanguageTag),
+                    Foreground = (Brush)Resources["TextPrimary"],
+                    FontSize = 15,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    TextAlignment = TextAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    ToolTip = goal,
+                    Margin = new Thickness(4, 0, 4, 0)
+                },
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                Height = Math.Max(0, rowHeight - 2),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Focusable = false
+            };
+            AutomationProperties.SetName(choose, $"Focus on {goal}");
+            choose.Click += (_, _) => SelectFocusGoal(goalIndex);
+            Grid.SetColumn(choose, 1);
+
+            var delete = new Button
+            {
+                Content = "×",
+                Style = (Style)Resources["FocusGoalDeleteButton"],
+                Width = 28,
+                Height = 28,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(2, 2, 8, 2),
+                FontFamily = new FontFamily("Segoe UI Symbol"),
+                FontSize = 13
+            };
+            AutomationProperties.SetName(delete, $"Delete {goal}");
+            delete.Click += (_, e) =>
+            {
+                e.Handled = true;
+                DeleteFocusGoalAt(goalIndex);
+            };
+            Grid.SetColumn(delete, 2);
+
+            rowLayout.Children.Add(choose);
+            rowLayout.Children.Add(delete);
+            row.Child = rowLayout;
+            _focusGoalList.Children.Add(row);
+        }
+
+        var addRow = new Border
+        {
+            Background = Brushes.Transparent,
+            Height = Math.Max(36, DrawerRevealHeight * 0.7)
+        };
+        addRow.MouseEnter += (_, _) =>
+            addRow.Background = (Brush)Resources["FocusGoalHoverBackground"];
+        addRow.MouseLeave += (_, _) => addRow.Background = Brushes.Transparent;
+
+        if (_focusGoalEntryBox is { } entryBox)
+        {
+            var entryLayout = new Grid();
+            entryLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+            entryLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            entryLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
+            entryBox.Height = Math.Max(0, addRow.Height - 2);
+            Grid.SetColumn(entryBox, 1);
+
+            var confirm = new Button
+            {
+                Content = "✓",
+                Style = (Style)Resources["FocusGoalDeleteButton"],
+                Foreground = (Brush)Resources["Accent"],
+                Width = 28,
+                Height = 28,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(2, 2, 8, 2),
+                FontFamily = new FontFamily("Segoe UI Symbol"),
+                FontSize = 15
+            };
+            AutomationProperties.SetName(confirm, "Confirm focus goal");
+            confirm.Click += (_, _) => CommitFocusGoalEntry();
+            Grid.SetColumn(confirm, 2);
+
+            if (entryBox.Parent is Panel parentPanel)
+                parentPanel.Children.Remove(entryBox);
+            entryLayout.Children.Add(entryBox);
+            entryLayout.Children.Add(confirm);
+            addRow.Child = entryLayout;
+        }
+        else
+        {
+            var addButton = new Button
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Height = Math.Max(0, addRow.Height - 2),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Focusable = false,
+                Content = new TextBlock
+                {
+                    Text = "+   Add focus goal",
+                    FontFamily = new FontFamily("Microsoft YaHei UI"),
+                    Language = XmlLanguage.GetLanguage(CultureInfo.CurrentUICulture.IetfLanguageTag),
+                    Foreground = (Brush)Resources["TextSecondary"],
+                    FontSize = 14,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            AutomationProperties.SetName(addButton, "Add focus goal");
+            addButton.Click += (_, _) => StartFocusGoalEntry();
+            addRow.Child = addButton;
+        }
+
+        _focusGoalList.Children.Add(addRow);
+    }
+
+    private void StartFocusGoalEntry()
+    {
+        if (_focusGoalEntryBox is not null)
+            return;
+
+        var entryBox = new TextBox
+        {
+            FontFamily = new FontFamily("Microsoft YaHei UI"),
+            Language = XmlLanguage.GetLanguage(CultureInfo.CurrentUICulture.IetfLanguageTag),
+            Foreground = (Brush)Resources["TextPrimary"],
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(4, 0, 4, 0),
+            FontSize = 15,
+            MaxLength = 200,
+            TextAlignment = TextAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            AcceptsReturn = false,
+            Focusable = true
+        };
+        AutomationProperties.SetName(entryBox, "New focus goal");
+        entryBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Enter)
+            {
+                e.Handled = true;
+                CommitFocusGoalEntry();
+            }
+            else if (e.Key == System.Windows.Input.Key.Escape)
+            {
+                e.Handled = true;
+                CancelFocusGoalEntry();
+            }
+        };
+        _focusGoalEntryBox = entryBox;
+        _focusGoalsPopup.StaysOpen = true;
+        RebuildFocusGoalList();
+        if (_focusEntryRestoreForeground == 0)
+            _focusEntryRestoreForeground = NativeMethods.GetForegroundWindow();
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (!_focusGoalsPopup.IsOpen || !ReferenceEquals(_focusGoalEntryBox, entryBox))
+                return;
+
+            var popupActivated = false;
+            if (HwndSource.FromVisual(entryBox) is HwndSource source &&
+                source.Handle != 0)
+            {
+                NativeMethods.SetForegroundWindow(source.Handle);
+                NativeMethods.SetFocus(source.Handle);
+                popupActivated = NativeMethods.GetForegroundWindow() == source.Handle;
+            }
+            entryBox.Focus();
+            System.Windows.Input.Keyboard.Focus(entryBox);
+            if (!popupActivated ||
+                !ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, entryBox))
+                ShowFocusGoalDialog(entryBox.Text);
+        }));
+    }
+
+    private void ShowFocusGoalDialog(string initialGoal)
+    {
+        _focusGoalEntryBox = null;
+        _focusGoalsPopup.StaysOpen = false;
+        _focusGoalsPopup.IsOpen = false;
+        var dialog = new FocusGoalDialog
+        {
+            Owner = this,
+            InitialGoal = initialGoal
+        };
+        if (dialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(dialog.Goal))
+            AddFocusGoal(dialog.Goal);
+        else
+            RebuildFocusGoalList();
+    }
+
+    private void CommitFocusGoalEntry()
+    {
+        var goal = _focusGoalEntryBox?.Text.Trim();
+        _focusGoalEntryBox = null;
+        _focusGoalsPopup.StaysOpen = false;
+        if (string.IsNullOrWhiteSpace(goal))
+        {
+            RebuildFocusGoalList();
+            _focusGoalsPopup.IsOpen = false;
+            return;
+        }
+
+        AddFocusGoal(goal);
+        _focusGoalsPopup.IsOpen = false;
+    }
+
+    private void AddFocusGoal(string value)
+    {
+        var goal = value.Trim();
+        if (string.IsNullOrWhiteSpace(goal))
+            return;
+        _focusGoals.Add(goal.Length > 200 ? goal[..200] : goal);
+        _focusGoalIndex = _focusGoals.Count - 1;
+        UpdateFocusContent();
+        RebuildFocusGoalList();
+        UpdateDrawerContent();
+        RaiseFocusStateChanged();
+    }
+
+    private void CancelFocusGoalEntry()
+    {
+        if (_focusGoalEntryBox is null)
+            return;
+        _focusGoalEntryBox = null;
+        _focusGoalsPopup.StaysOpen = false;
+        RebuildFocusGoalList();
+    }
+
+    private void OnFocusGoalsPopupClosed(object? sender, EventArgs e)
+    {
+        CancelFocusGoalEntry();
+        if (_focusEntryRestoreForeground != 0)
+        {
+            NativeMethods.SetForegroundWindow(_focusEntryRestoreForeground);
+            _focusEntryRestoreForeground = 0;
+        }
+        if (!ContentArea.IsMouseOver && !ControlsReveal.IsMouseOver)
+            _drawerHideTimer.Start();
+    }
+
+    internal void SetFocusState(bool enabled, IReadOnlyList<string> goals, int goalIndex)
+    {
+        _focusMode = enabled;
+        _focusGoals.Clear();
+        _focusGoals.AddRange(goals.Where(goal => !string.IsNullOrWhiteSpace(goal)));
+        _focusGoalIndex = _focusGoals.Count == 0 ? 0 : Math.Clamp(goalIndex, 0, _focusGoals.Count - 1);
+        UpdateFocusContent();
+        RebuildFocusGoalList();
+        UpdateDrawerContent();
+        UpdateFocusButtonVisuals();
+    }
+
+    private void UpdateFocusContent()
+    {
+        var active = _focusMode;
+        FocusGoalText.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        if (active)
+        {
+            MetadataTextPanel.Visibility = Visibility.Collapsed;
+            LyricsPanel.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            UpdateLyrics(_lyrics, _lastLyricsPosition);
+        }
+        FocusGoalText.Text = _focusGoals.Count == 0
+            ? "Add a focus goal"
+            : _focusGoals[_focusGoalIndex];
+        FocusGoalText.ToolTip = _focusGoals.Count == 0 ? null : FocusGoalText.Text;
+        UpdateFocusButtonVisuals();
+    }
+
+    private void UpdateFocusButtonVisuals()
+    {
+        FocusModeButton.Foreground = (Brush)Resources[
+            _focusMode ? "Accent" : "IconForeground"];
+        FocusGoalsButton.Foreground = (Brush)Resources[
+            _focusMode ? "Accent" : "IconForeground"];
+        FocusGoalsButton.ToolTip = _focusGoals.Count == 0
+            ? "No focus goals"
+            : $"Choose focus goal ({_focusGoalIndex + 1}/{_focusGoals.Count})";
+    }
+
+    private void RaiseFocusStateChanged() => FocusStateChanged?.Invoke(
+        this, new FocusStateChangedEventArgs(
+            _focusMode, [.. _focusGoals], _focusGoalIndex));
 
     private void ToggleStashMode()
     {
@@ -1154,6 +1622,10 @@ public partial class MusicOverlayWindow : Window
     private void UpdateDrawerContent()
     {
         var shelf = _hoverControlsMode && _stashMode && _stash.Count > 0;
+        FocusModeButton.Visibility = _hoverControlsMode
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        FocusGoalsButton.Visibility = _hoverControlsMode && _focusMode ? Visibility.Visible : Visibility.Collapsed;
         ShelfScroll.Visibility = shelf
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -1174,9 +1646,9 @@ public partial class MusicOverlayWindow : Window
             return;
 
         ProgressText.Visibility = Visibility.Visible;
-        CopyButton.Visibility = Visibility.Visible;
-        TranslationButton.Visibility = Visibility.Visible;
-        LyricsButton.Visibility = Visibility.Visible;
+        CopyButton.Visibility = _focusMode ? Visibility.Collapsed : Visibility.Visible;
+        TranslationButton.Visibility = _focusMode ? Visibility.Collapsed : Visibility.Visible;
+        LyricsButton.Visibility = _focusMode ? Visibility.Collapsed : Visibility.Visible;
         PreviousButton.Visibility = Visibility.Visible;
         ToggleButton.Visibility = Visibility.Visible;
         NextButton.Visibility = Visibility.Visible;
